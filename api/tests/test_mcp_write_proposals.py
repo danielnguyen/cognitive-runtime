@@ -1,7 +1,15 @@
+import os
+import socket
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from main import app
@@ -182,6 +190,7 @@ def test_payload_privacy_validation_and_permission_claims():
          'arguments': {'payload': [{'text': 'x' * 70000}]}}, expected=409)
     proposal = call(client, scope, 'prepare', descriptor=descriptor())
     assert call(client, scope, 'prepare', descriptor=descriptor()) == proposal
+    assert call(client, scope, 'read') == proposal
     repo = service.capability_authorization_repository()
     with repo._connect() as conn:
         events = '\n'.join(r[0] for r in conn.execute(
@@ -273,3 +282,174 @@ def test_outcomes_are_durable_and_idempotent(status):
     assert call(client, scope, 'outcome', proposal, **fields) == result
     service._CAPABILITY_AUTH_REPOSITORY = None
     assert call(client, scope, 'read', proposal) == result
+
+
+def test_lookup_unique_revision_ambiguity_and_approval_binding():
+    client = TestClient(app)
+    scope = turn(client)
+    assert call(client, scope, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
+    proposal = call(client, scope, 'prepare', descriptor=descriptor())
+    assert call(client, scope, 'read') == proposal
+    scope = turn(client, scope)
+    accepted = call(client, scope, 'confirm', proposal)
+    assert call(client, scope, 'read') == accepted
+    scope = turn(client, scope)
+    assert call(client, scope, 'read') == accepted
+    call(client, scope, 'dispatch', proposal, descriptor=descriptor(), expected=409)
+    revised = call(client, scope, 'revise', proposal, descriptor=descriptor('corrected'))
+    assert call(client, scope, 'read') == revised
+    call(client, scope, 'confirm', proposal, expected=409)
+    other = call(client, {**scope, 'request_id': 'second'}, 'prepare', descriptor=descriptor())
+    assert call(client, scope, 'read') == {'status': 'ambiguous', 'dispatch_allowed': False}
+    call(client, scope, 'cancel', other)
+    assert call(client, scope, 'read') == revised
+    scope = turn(client, scope)
+    call(client, scope, 'confirm', revised)
+    call(client, scope, 'dispatch', revised, descriptor=descriptor('corrected'))
+    assert call(client, scope, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
+    assert call(client, scope, 'read', revised)['status'] == 'dispatch_unknown'
+    call(client, scope, 'dispatch', revised, descriptor=descriptor('corrected'), expected=409)
+
+
+@pytest.mark.parametrize('change', [
+    {'owner_id': 'other'}, {'conversation_id': 'other'}, {'runtime_session_id': 'other'},
+    {'runtime_turn_id': 'missing'}, {'surface': 'unknown'}, {'active_persona_id': 'other'},
+    {'persona_selection_mode': 'strict'},
+])
+def test_lookup_policy_errors_do_not_reveal_existence(change):
+    client = TestClient(app)
+    scope = turn(client)
+    call(client, {**scope, **change}, 'read', expected=409)
+    call(client, scope, 'prepare', descriptor=descriptor())
+    call(client, {**scope, **change}, 'read', expected=409)
+    call(client, {**scope, 'runtime_turn_id': None}, 'read', expected=409)
+    call(client, scope, 'read', revision=1, expected=409)
+    turn(client, scope)
+    call(client, scope, 'read', expected=409)
+
+
+@pytest.mark.parametrize('scope_change', [
+    {'owner_id': 'other'}, {'conversation_id': 'other'}, {'surface': 'telegram'},
+])
+def test_lookup_authorized_other_scope_has_no_match(scope_change):
+    client = TestClient(app)
+    scope = turn(client)
+    call(client, scope, 'prepare', descriptor=descriptor())
+    if scope_change.get('surface') == 'telegram':
+        # The seed has only dev/web bindings; install a synthetic allowed
+        # binding so this tests session isolation after successful policy.
+        with service.companion_contracts_repository()._connect() as conn:
+            conn.execute(
+                "UPDATE surface_bindings SET surface_id = 'telegram' WHERE surface_id = 'dev'")
+    other = turn(client, scope, **scope_change)
+    assert other['runtime_session_id'] != scope['runtime_session_id']
+    assert call(client, other, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
+
+
+@pytest.mark.parametrize('state', ['expired', 'cancelled', 'dispatch_unknown',
+                                  'completed', 'partial', 'failed', 'unknown'])
+def test_lookup_excludes_ineligible_proposals(state):
+    client = TestClient(app)
+    scope = turn(client)
+    proposal = call(client, scope, 'prepare', descriptor=descriptor())
+    if state == 'expired':
+        with service.capability_authorization_repository()._connect() as conn:
+            conn.execute('UPDATE capability_confirmation_challenges SET expires_at = ?',
+                         ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),))
+    elif state == 'cancelled':
+        call(client, scope, 'cancel', proposal)
+    else:
+        scope = turn(client, scope)
+        call(client, scope, 'confirm', proposal)
+        call(client, scope, 'dispatch', proposal, descriptor=descriptor())
+        if state != 'dispatch_unknown':
+            call(client, scope, 'outcome', proposal, execution_status=state,
+                 verification_status='unsupported')
+    assert call(client, scope, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
+    assert call(client, scope, 'read', proposal)['status'] == state
+
+
+def test_lookup_competing_revision_cancel_confirm():
+    client = TestClient(app)
+    scope = turn(client)
+    proposal = call(client, scope, 'prepare', descriptor=descriptor())
+    scope = turn(client, scope)
+    requests = [
+        {**scope, 'operation': 'read'},
+        {**scope, 'operation': 'revise', 'descriptor': descriptor('corrected'),
+         'proposal_id': proposal['proposal_id'], 'revision': 1},
+        {**scope, 'operation': 'cancel', 'proposal_id': proposal['proposal_id'], 'revision': 1},
+        {**scope, 'operation': 'confirm', 'proposal_id': proposal['proposal_id'], 'revision': 1},
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(lambda body: client.post(URL, json=body), requests))
+    assert responses[0].status_code == 200
+    assert all(r.status_code in {200, 409} for r in responses)
+    assert all(not r.json().get('dispatch_allowed') for r in responses)
+    current = call(client, scope, 'read', proposal_id=proposal['proposal_id'])
+    assert current['status'] == 'cancelled' or current['revision'] == 2
+    call(client, scope, 'dispatch', proposal, descriptor=descriptor(), expected=409)
+
+
+@contextmanager
+def http_process():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1',
+         '--port', str(port)], cwd=Path(__file__).resolve().parents[1],
+        env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        with httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=20) as client:
+            for _ in range(200):
+                assert process.poll() is None, 'Disposable HTTP process exited'
+                try:
+                    if client.get('/healthz').status_code == 200:
+                        break
+                except httpx.ConnectError:
+                    pass
+                time.sleep(0.05)
+            else:
+                pytest.fail('Disposable HTTP process did not become ready')
+            yield client
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def test_http_process_restart_lookup_and_concurrent_dispatch():
+    # The autouse fixture supplies disposable database paths inherited by each
+    # fresh process. Recovery requests contain no retained proposal ID/revision.
+    with http_process() as client:
+        scope = turn(client)
+        incomplete = {**descriptor(), 'arguments': {}}
+        proposal = call(client, scope, 'prepare', descriptor=incomplete)
+        assert proposal['status'] == 'clarification_required'
+    with http_process() as client:
+        recovered = call(client, scope, 'read')
+        assert recovered == proposal
+        revised = call(client, scope, 'revise', recovered, descriptor=descriptor())
+        assert revised['revision'] == 2
+    with http_process() as client:
+        recovered = call(client, scope, 'read')
+        assert recovered == revised
+        scope = turn(client, scope)
+        call(client, scope, 'confirm', recovered)
+        body = {**scope, 'operation': 'dispatch', 'proposal_id': recovered['proposal_id'],
+                'revision': recovered['revision'], 'descriptor': recovered['descriptor']}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(lambda _: client.post(URL, json=body), range(4)))
+        assert sorted(r.status_code for r in responses) == [200, 409, 409, 409]
+    with http_process() as client:
+        assert call(client, scope, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
+        assert call(client, scope, 'read', recovered)['status'] == 'dispatch_unknown'
+        call(client, scope, 'dispatch', recovered, descriptor=descriptor(), expected=409)
+        call(client, scope, 'outcome', recovered, execution_status='unknown',
+             verification_status='unsupported')
+        call(client, scope, 'dispatch', recovered, descriptor=descriptor(), expected=409)

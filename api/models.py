@@ -5388,7 +5388,10 @@ class MCPWriteProposalRequest(BaseModel):
         if self.operation == "prepare":
             if self.proposal_id is not None or self.revision is not None:
                 raise ValueError("unexpected_proposal_binding")
-        elif self.proposal_id is None or (self.operation != "read" and self.revision is None):
+        elif self.operation == "read":
+            if self.proposal_id is None and self.revision is not None:
+                raise ValueError("proposal_binding_required")
+        elif self.proposal_id is None or self.revision is None:
             raise ValueError("proposal_binding_required")
         if (self.descriptor is not None) != (self.operation in {"prepare", "revise", "dispatch"}):
             raise ValueError("invalid_descriptor_presence")
@@ -5411,3 +5414,10 @@ class MCPWriteProposalResponse(BaseModel):
     validation_errors: list[str] = Field(default_factory=list)
     dispatch_allowed: bool = False
     verification_status: Literal["unsupported"] = "unsupported"
+
+
+class MCPWriteProposalLookupResponse(BaseModel):
+    """Bounded discovery result without proposal identifiers or private payloads."""
+
+    status: Literal["not_found", "ambiguous"]
+    dispatch_allowed: Literal[False] = False

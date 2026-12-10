@@ -470,14 +470,14 @@ strict selection fields follow the existing authorization contract.
 | Operation | Additional request fields | Result |
 | --- | --- | --- |
 | `prepare` | `descriptor` | Creates revision 1, `issued` or `clarification_required`. |
-| `read` | `proposal_id`, optional `revision` | Reads the complete retained proposal; never grants dispatch. |
+| `read` | Optional `proposal_id`; `revision` requires an ID | Reads by ID, or discovers the unique pending proposal in the current scope; never grants dispatch. |
 | `revise` | `proposal_id`, `revision`, replacement `descriptor` | Atomically increments the revision and clears any approval. |
 | `confirm` | `proposal_id`, `revision` | Accepts only that revision in a later current turn. |
 | `cancel` | `proposal_id`, `revision` | Cancels a proposal that has not been dispatched. |
 | `dispatch` | `proposal_id`, `revision`, current `descriptor` | Compares the exact catalog/tool/schema/target/arguments and atomically consumes approval. |
 | `outcome` | `proposal_id`, `revision`, `execution_status`, `verification_status` | Records the executor's terminal report after dispatch. |
 
-All operations return `proposal_id`, `revision`, `status`, `expires_at`, the
+Successful proposal responses return `proposal_id`, `revision`, `status`, `expires_at`, the
 complete `descriptor`, a server-derived `argument_digest`, bounded
 `validation_errors`, `dispatch_allowed`, and `verification_status`. The digest
 binds the complete descriptor, not just its arguments. The descriptor contains
@@ -530,6 +530,53 @@ The response includes the unchanged descriptor above and these control fields
   "verification_status": "unsupported"
 }
 ```
+
+### Recovering a lost proposal handle
+
+After losing in-process state, CO can use the same endpoint with `read` and no
+`proposal_id` or `revision`. For example (substitute the trusted current scope):
+
+```json
+{
+  "request_id": "recover-example",
+  "owner_id": "example-owner",
+  "conversation_id": "example-conversation",
+  "surface": "dev",
+  "runtime_session_id": "example-session",
+  "runtime_turn_id": "example-current-turn",
+  "active_persona_id": "technical_architect",
+  "operation": "read"
+}
+```
+
+Exactly one unexpired, unconsumed proposal in `issued`,
+`clarification_required`, or `accepted` state returns HTTP 200 with the same
+complete response as reading its ID: exact persisted ID, current revision,
+expiry, descriptor (including schema and nested arguments), digest, validation
+errors, status, `dispatch_allowed: false`, and `verification_status`.
+No eligible proposal returns HTTP 200 with exactly
+`{"status":"not_found","dispatch_allowed":false}`. Multiple eligible proposals
+return HTTP 200 with exactly `{"status":"ambiguous","dispatch_allowed":false}`;
+CR does not select the latest proposal or disclose a candidate list or count.
+CO must resolve ambiguity explicitly, never guess or prepare a replacement as a
+retry of an uncertain write.
+
+Discovery uses the exact owner, conversation and runtime session after the
+existing surface, persona and current-turn checks. Invalid scope or policy
+returns the existing HTTP 409 `{"detail":"mcp_proposal_rejected"}` regardless
+of proposal existence. An authorized different scope returns `not_found`.
+The query reads at most two eligible rows under the existing proposal transaction.
+It does not revise proposals, issue approval, or reserve dispatch. Retention
+cleanup continues to apply. The response is a snapshot: all subsequent writes
+still check the current revision and lifecycle atomically.
+
+An `accepted` result preserves its original confirmation-turn binding. Discovery
+cannot transfer that approval to a new turn: CO must establish fresh affirmative
+intent and call `confirm` before dispatch in that new turn. Discovery itself is
+never evidence of affirmative intent. Cancelled, expired, consumed and terminal
+proposals are excluded. Read by a retained ID remains available for existing
+outcome recovery, including `dispatch_unknown`; such a dispatch cannot be retried.
+A `not_found` discovery result does not prove that no prior external effect occurred.
 
 CO shows or speaks the proposed tool, target and material argument values. It
 retains the server proposal ID and revision in owner-scoped continuation state.
