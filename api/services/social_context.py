@@ -11,10 +11,8 @@ from models import (
     SocialContextDiagnosticsRequest,
     SocialContextDiagnosticsResponse,
     SocialContextItemInput,
-    SocialContextItemResponse,
     SocialContextItemView,
     SocialContextUsageEventInput,
-    SocialContextUsageEventResponse,
     SocialContextUsageEventView,
 )
 from services.relationships import relationship_repository
@@ -87,7 +85,8 @@ class SocialContextRepository:
                     usage_type TEXT NOT NULL,
                     policy_decision TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    FOREIGN KEY(social_context_id) REFERENCES social_context_items(social_context_id)
+                    FOREIGN KEY(social_context_id)
+                        REFERENCES social_context_items(social_context_id)
                 );
                 """
             )
@@ -101,7 +100,8 @@ class SocialContextRepository:
         )
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT * FROM social_context_items WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
+                "SELECT * FROM social_context_items "
+                "WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
                 (owner_id, social_context_id),
             ).fetchone()
             if existing is None:
@@ -150,7 +150,8 @@ class SocialContextRepository:
                     ),
                 )
             row = conn.execute(
-                "SELECT * FROM social_context_items WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
+                "SELECT * FROM social_context_items "
+                "WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
                 (owner_id, social_context_id),
             ).fetchone()
         assert row is not None
@@ -165,7 +166,8 @@ class SocialContextRepository:
         now = _now()
         with self._connect() as conn:
             item = conn.execute(
-                "SELECT * FROM social_context_items WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
+                "SELECT * FROM social_context_items "
+                "WHERE owner_id = ? AND social_context_id = ? LIMIT 1;",
                 (owner_id, event.social_context_id),
             ).fetchone()
             if item is None:
@@ -201,16 +203,20 @@ class SocialContextRepository:
     def diagnostics(self, *, owner_id: str) -> SocialContextDiagnosticsResponse:
         with self._connect() as conn:
             item_rows = conn.execute(
-                "SELECT * FROM social_context_items WHERE owner_id = ? ORDER BY created_at, social_context_id;",
+                "SELECT * FROM social_context_items WHERE owner_id = ? "
+                "ORDER BY created_at, social_context_id;",
                 (owner_id,),
             ).fetchall()
             usage_rows = conn.execute(
                 """
                 SELECT social_context_usage_events.*
                 FROM social_context_usage_events
-                JOIN social_context_items ON social_context_items.social_context_id = social_context_usage_events.social_context_id
+                JOIN social_context_items
+                    ON social_context_items.social_context_id =
+                        social_context_usage_events.social_context_id
                 WHERE social_context_items.owner_id = ?
-                ORDER BY social_context_usage_events.created_at, social_context_usage_events.event_id;
+                ORDER BY social_context_usage_events.created_at,
+                    social_context_usage_events.event_id;
                 """,
                 (owner_id,),
             ).fetchall()
@@ -224,7 +230,10 @@ class SocialContextRepository:
             raise RuntimeError("social_context_source_refs_required")
         approved_relationship_ids = set()
         for edge in relationship_repository().diagnostics(owner_id=owner_id).relationships:
-            if edge.status == "active" and edge.sensitivity_level not in _RESTRICTED_SENSITIVITY_LEVELS:
+            if (
+                edge.status == "active"
+                and edge.sensitivity_level not in _RESTRICTED_SENSITIVITY_LEVELS
+            ):
                 approved_relationship_ids.add(edge.relationship_id)
         for relationship_id in item.relationship_edge_refs_json:
             if relationship_id not in approved_relationship_ids:
@@ -281,7 +290,9 @@ def clear_social_context_for_tests(db_path: Path | None = None) -> None:
     _SOCIAL_CONTEXT_REPOSITORY = SocialContextRepository(db_path=db_path)
 
 
-def upsert_social_context_item(*, owner_id: str, item: SocialContextItemInput) -> SocialContextItemView:
+def upsert_social_context_item(
+    *, owner_id: str, item: SocialContextItemInput
+) -> SocialContextItemView:
     return social_context_repository().upsert_item(owner_id=owner_id, item=item)
 
 
