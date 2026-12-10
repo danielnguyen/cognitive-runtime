@@ -5350,3 +5350,64 @@ def _has_non_empty_value(value: Any) -> bool:
     if isinstance(value, str):
         return bool(value.strip())
     return True
+
+
+class MCPWriteDescriptor(BaseModel):
+    """Data from CO's selected catalog entry, never permission metadata."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    server_id: str = Field(min_length=1, max_length=120)
+    tool_name: str = Field(min_length=1, max_length=120)
+    catalog_revision: str = Field(min_length=1, max_length=120)
+    target: str = Field(min_length=1, max_length=2000)
+    input_schema: dict[str, Any]
+    arguments: dict[str, Any]
+
+
+class MCPWriteProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = Field(min_length=1, max_length=120)
+    owner_id: str = Field(min_length=1, max_length=120)
+    conversation_id: str = Field(min_length=1, max_length=120)
+    surface: str = Field(min_length=1, max_length=64)
+    runtime_session_id: str = Field(min_length=1, max_length=120)
+    runtime_turn_id: str = Field(min_length=1, max_length=120)
+    active_persona_id: str = Field(min_length=1, max_length=120)
+    persona_selection_mode: Literal["legacy", "strict"] = "legacy"
+    persona_selection_ref: str | None = Field(default=None, max_length=120)
+    expected_thread_revision: int | None = Field(default=None, ge=0)
+    operation: Literal["prepare", "read", "revise", "confirm", "cancel", "dispatch", "outcome"]
+    proposal_id: str | None = Field(default=None, max_length=120)
+    revision: int | None = Field(default=None, ge=1)
+    descriptor: MCPWriteDescriptor | None = None
+    execution_status: Literal["completed", "partial", "failed", "unknown"] | None = None
+    verification_status: Literal["unsupported"] | None = None
+
+    @model_validator(mode="after")
+    def operation_fields(self):
+        if self.operation == "prepare":
+            if self.proposal_id is not None or self.revision is not None:
+                raise ValueError("unexpected_proposal_binding")
+        elif self.proposal_id is None or (self.operation != "read" and self.revision is None):
+            raise ValueError("proposal_binding_required")
+        if (self.descriptor is not None) != (self.operation in {"prepare", "revise", "dispatch"}):
+            raise ValueError("invalid_descriptor_presence")
+        if self.operation == "outcome":
+            if self.execution_status is None or self.verification_status is None:
+                raise ValueError("outcome_required")
+        elif self.execution_status or self.verification_status:
+            raise ValueError("unexpected_outcome")
+        return self
+
+
+class MCPWriteProposalResponse(BaseModel):
+    proposal_id: str
+    revision: int
+    status: Literal["clarification_required", "issued", "accepted", "cancelled", "expired",
+                    "dispatch_unknown", "completed", "partial", "failed", "unknown"]
+    expires_at: str
+    descriptor: MCPWriteDescriptor
+    argument_digest: str
+    validation_errors: list[str] = Field(default_factory=list)
+    dispatch_allowed: bool = False
+    verification_status: Literal["unsupported"] = "unsupported"

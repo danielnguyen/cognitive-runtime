@@ -4,13 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
-
 from models import (
     RelationshipEdgeEvidenceInput,
     RelationshipEdgeInput,
     RelationshipEntityInput,
 )
+from pydantic import BaseModel, Field, ValidationError
 from services.relationships import relationship_repository
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

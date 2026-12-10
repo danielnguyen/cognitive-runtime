@@ -3,15 +3,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 
-import pytest
-from pydantic import ValidationError
-
 import main as main_module
+import pytest
 from main import (
     runtime_human_compatibility_diagnostics,
     runtime_human_compatibility_review,
 )
 from models import HumanCompatibilityDiagnosticsRequest, HumanCompatibilityReviewRequest
+from pydantic import ValidationError
 from services import human_compatibility
 
 
@@ -86,7 +85,11 @@ def test_records_risk_flags():
     diagnostics = asyncio.run(
         runtime_human_compatibility_diagnostics(
             HumanCompatibilityDiagnosticsRequest.model_validate(
-                {**_base(), "feature_ref": "human_compatibility.review.surface", "runtime_turn_id": "rtturn_hc_1"}
+                {
+                    **_base(),
+                    "feature_ref": "human_compatibility.review.surface",
+                    "runtime_turn_id": "rtturn_hc_1",
+                }
             )
         )
     )
@@ -219,7 +222,11 @@ def test_diagnostics_returns_submitted_checklist_data_only():
     response = asyncio.run(
         runtime_human_compatibility_diagnostics(
             HumanCompatibilityDiagnosticsRequest.model_validate(
-                {**_base(), "feature_ref": "human_compatibility.review.surface", "runtime_turn_id": "rtturn_hc_1"}
+                {
+                    **_base(),
+                    "feature_ref": "human_compatibility.review.surface",
+                    "runtime_turn_id": "rtturn_hc_1",
+                }
             )
         )
     )
@@ -255,7 +262,11 @@ def test_supplied_review_and_flag_ids_are_idempotent_per_owner():
     diagnostics = asyncio.run(
         runtime_human_compatibility_diagnostics(
             HumanCompatibilityDiagnosticsRequest.model_validate(
-                {**_base(), "feature_ref": "human_compatibility.review.surface", "runtime_turn_id": "rtturn_hc_1"}
+                {
+                    **_base(),
+                    "feature_ref": "human_compatibility.review.surface",
+                    "runtime_turn_id": "rtturn_hc_1",
+                }
             )
         )
     )
@@ -291,7 +302,11 @@ def test_omitted_flag_ids_generate_unique_flags():
     diagnostics = asyncio.run(
         runtime_human_compatibility_diagnostics(
             HumanCompatibilityDiagnosticsRequest.model_validate(
-                {**_base(), "feature_ref": "human_compatibility.review.surface", "runtime_turn_id": "rtturn_hc_1"}
+                {
+                    **_base(),
+                    "feature_ref": "human_compatibility.review.surface",
+                    "runtime_turn_id": "rtturn_hc_1",
+                }
             )
         )
     )

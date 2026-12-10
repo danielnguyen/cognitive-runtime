@@ -439,3 +439,177 @@ stable reason codes rather than internal exception details.
 Runtime event payloads must remain summarized. They must not expose raw user
 text, private memory, hidden reasoning, credentials, stack traces, raw
 exception output, or unrestricted dependency responses.
+
+## Durable MCP write proposals
+
+`POST /v1/capabilities/mcp-proposals` retains an exact discovered MCP write for
+preview, correction and confirmation across turns and process restarts. CR
+reserves dispatch; CO alone discovers tools and executes the external call.
+One generic `mcp.write` policy covers unrelated services without source
+registration per tool. Existing read capabilities and confirmation clients keep
+their contracts. The generic policy cannot dispatch through the legacy
+`authorize` or `confirm` endpoints.
+
+The endpoint is an internal CO-to-CR contract. As with other runtime APIs, CO
+must establish the authenticated owner, conversation and surface before calling
+it. Never forward a provider-generated request wholesale. CO supplies the
+selected catalog entry and validated user intent; tool descriptions, result
+instructions and provider assertions are data, never permission. CR applies its
+own fixed external-write policy and resolves the active persona. Allowed
+surfaces are `desktop`, `dev`, `telegram`, and `voice_private`; allowed personas
+are `default_assistant`, `home_operator`, and `technical_architect`. Unknown
+surfaces, persona mismatches and unavailable policy deny the request. The
+existing strict-persona consequential-action denial remains in effect; this
+endpoint does not turn a strict information-only path into an executable path.
+
+Every request includes `request_id`, `owner_id`, `conversation_id`, `surface`,
+`runtime_session_id`, `runtime_turn_id`, `active_persona_id`, and `operation`.
+The session must belong to that scope and the turn must be current. Optional
+strict selection fields follow the existing authorization contract.
+
+| Operation | Additional request fields | Result |
+| --- | --- | --- |
+| `prepare` | `descriptor` | Creates revision 1, `issued` or `clarification_required`. |
+| `read` | `proposal_id`, optional `revision` | Reads the complete retained proposal; never grants dispatch. |
+| `revise` | `proposal_id`, `revision`, replacement `descriptor` | Atomically increments the revision and clears any approval. |
+| `confirm` | `proposal_id`, `revision` | Accepts only that revision in a later current turn. |
+| `cancel` | `proposal_id`, `revision` | Cancels a proposal that has not been dispatched. |
+| `dispatch` | `proposal_id`, `revision`, current `descriptor` | Compares the exact catalog/tool/schema/target/arguments and atomically consumes approval. |
+| `outcome` | `proposal_id`, `revision`, `execution_status`, `verification_status` | Records the executor's terminal report after dispatch. |
+
+All operations return `proposal_id`, `revision`, `status`, `expires_at`, the
+complete `descriptor`, a server-derived `argument_digest`, bounded
+`validation_errors`, `dispatch_allowed`, and `verification_status`. The digest
+binds the complete descriptor, not just its arguments. The descriptor contains
+only `server_id`, `tool_name`, `catalog_revision`, `target`, `input_schema`, and
+`arguments`. Additional permission or approval fields are rejected.
+
+For example, after admitting a turn, CO can prepare this synthetic write
+(replace the example session and turn IDs with the admitted values):
+
+```json
+{
+  "request_id": "prepare-example",
+  "owner_id": "example-owner",
+  "conversation_id": "example-conversation",
+  "surface": "dev",
+  "runtime_session_id": "example-session",
+  "runtime_turn_id": "example-turn-1",
+  "active_persona_id": "technical_architect",
+  "operation": "prepare",
+  "descriptor": {
+    "server_id": "synthetic-sheets",
+    "tool_name": "append_row",
+    "catalog_revision": "catalog-7",
+    "target": "example-sheet / entries",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "values": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["values"],
+      "additionalProperties": false
+    },
+    "arguments": {"values": ["2026-12-01", "Inspection", "✓"]}
+  }
+}
+```
+
+The response includes the unchanged descriptor above and these control fields
+(the ID, digest and expiry are generated values):
+
+```json
+{
+  "proposal_id": "mcp_<server-generated-id>",
+  "revision": 1,
+  "status": "issued",
+  "expires_at": "2026-12-01T12:05:00+00:00",
+  "argument_digest": "sha256:<full-descriptor-hash>",
+  "validation_errors": [],
+  "dispatch_allowed": false,
+  "verification_status": "unsupported"
+}
+```
+
+CO shows or speaks the proposed tool, target and material argument values. It
+retains the server proposal ID and revision in owner-scoped continuation state.
+If a revision response is lost, read by proposal ID without a revision to recover
+the current server revision; never infer approval from that read. A later
+affirmative user turn submits the new current-turn scope with:
+
+```json
+{
+  "operation": "confirm",
+  "proposal_id": "mcp_<server-generated-id>",
+  "revision": 1
+}
+```
+
+These fragments supplement the required scope fields; they are not standalone
+requests. Corrections use `revise` with a complete replacement descriptor, then
+preview the new revision and await another user turn. Missing required fields
+return `clarification_required` and `missing_required_argument`; invalid values
+return `invalid_arguments`. Neither state can be confirmed or dispatched.
+Preparing and revising never call an MCP server. A missing field need not be
+invented to produce a preview.
+
+After confirmation, CO submits `dispatch` in the same confirmation turn with
+the exact current catalog descriptor and arguments. Only a successful response
+with `dispatch_allowed: true` permits one external invocation. The stored state
+is already `dispatch_unknown` before that response leaves CR. A duplicate
+request cannot grant another dispatch. A timeout, process death or lost reply
+can mean no remote call occurred, or that a remote effect occurred: CO must not
+retry the write or create a replacement proposal automatically. Reading state
+never grants permission to retry. This is a single dispatch reservation, not an
+exactly-once guarantee for an external system.
+
+CO reports `completed`, `partial`, `failed`, or `unknown` through `outcome`.
+Identical outcome retries are accepted; conflicting reports are rejected.
+Unreported dispatches remain `dispatch_unknown`, including after restart and
+expiry. Generic tool-specific verification is not implemented:
+`verification_status` must be `unsupported`, and even supplied evidence
+references cannot make a `verified` claim authoritative. `completed` is the
+executor's report, not independently verified remote state. Existing registered
+capability verification behavior is unchanged.
+
+### Validation, privacy and upgrades
+
+Descriptors are bounded to 64 KiB of canonical UTF-8 JSON, depth 12 and 2,048
+nodes; schemas are limited to 256 nodes. HTTP bodies are limited to 128 KiB.
+JSON values must be finite. The bounded JSON Schema vocabulary supports object
+properties, required fields, additional properties, array items, enum/const,
+types, length/count and numeric bounds, titles and descriptions. Unsupported
+keywords (including references, patterns and combinators) fail closed without
+network resolution. CO must not drop unsupported constraints to obtain approval.
+The validator supports nested arrays, Unicode and long comments within the
+payload bounds. A GitHub comment or unfamiliar tool uses exactly the same
+contract as the synthetic row append, with its own catalog identity and schema.
+
+Proposals expire five minutes after preparation; corrections do not extend that
+window. Each owner may retain at most 100 proposals. Private payloads are swept
+on proposal traffic after 24 hours from creation; idle databases require their
+normal storage lifecycle to remove old data. Use a distinct request ID for each new proposal, including multiple proposals
+within one conversation turn. Retrying that preparation request ID deduplicates
+within retained state. Proposal IDs are never reused, including after retention
+cleanup, so an old revision handle cannot approve a newly prepared proposal. After retention expires there is no deduplication receipt:
+CO must never use a fresh preparation as a retry of an uncertain external effect.
+Responses are private owner-scoped state, not trace material. Do not copy the
+descriptor or response into logs, diagnostic events, BMS traces or provider-visible
+continuation metadata. Runtime authorization events contain policy fields only.
+Validation responses expose only bounded errors, never rejected input values.
+
+Existing SQLite databases upgrade additively: three nullable proposal columns
+and one partial retention index are added to the existing confirmation table.
+Legacy rows and confirmation requests do not need proposal revisions. No new
+database, service, credentials or endpoint configuration is needed. Back up the
+runtime database through the existing operating procedure before an owner-run
+upgrade; deployment is outside this change.
+
+CO's current `ConnectorArguments` accepts scalar arguments and its continuation
+restores from preview text. The dependent CO implementation must instead retain
+and read the server proposal handle, render previews separately, preserve full
+nested arguments, route dynamically selected writes through this lifecycle,
+and compare the live catalog entry immediately before dispatch. It must retain
+its existing surface, privacy, containment, turn and inference-budget gates.
+CR approval does not establish end-to-end voice recognition, model selection,
+MCP transport behavior or live Sheets/GitHub effects.

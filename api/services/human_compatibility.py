@@ -100,7 +100,9 @@ class HumanCompatibilityRepository:
                 """
             )
 
-    def submit_review(self, body: HumanCompatibilityReviewRequest) -> HumanCompatibilityReviewResponse:
+    def submit_review(
+        self, body: HumanCompatibilityReviewRequest
+    ) -> HumanCompatibilityReviewResponse:
         now = _now()
         review_result = self._review_result(body)
         review_id = body.review_id or _digest(
@@ -110,7 +112,8 @@ class HumanCompatibilityRepository:
         mitigations_required = body.risk_level == "high"
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT created_at FROM human_compatibility_reviews WHERE owner_id = ? AND review_id = ? LIMIT 1;",
+                "SELECT created_at FROM human_compatibility_reviews "
+                "WHERE owner_id = ? AND review_id = ? LIMIT 1;",
                 (body.owner_id, review_id),
             ).fetchone()
             created_at = existing["created_at"] if existing is not None else now
@@ -235,7 +238,10 @@ class HumanCompatibilityRepository:
             flags = [
                 self._flag_view_from_row(row)
                 for row in flag_rows
-                if row["runtime_turn_id"] is None or row["runtime_turn_id"] in allowed_runtime_turn_ids
+                if (
+                    row["runtime_turn_id"] is None
+                    or row["runtime_turn_id"] in allowed_runtime_turn_ids
+                )
             ]
         else:
             flags = [self._flag_view_from_row(row) for row in flag_rows]
@@ -263,7 +269,8 @@ class HumanCompatibilityRepository:
         conn.execute(
             """
             INSERT OR IGNORE INTO interaction_risk_flags (
-                owner_id, flag_id, runtime_turn_id, risk_type, severity, triggering_policy, created_at
+                owner_id, flag_id, runtime_turn_id, risk_type, severity,
+                triggering_policy, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
             (
@@ -278,7 +285,9 @@ class HumanCompatibilityRepository:
         )
         return flag_id, conn.total_changes > before_changes
 
-    def _review_result(self, body: HumanCompatibilityReviewRequest) -> HumanCompatibilityReviewResult:
+    def _review_result(
+        self, body: HumanCompatibilityReviewRequest
+    ) -> HumanCompatibilityReviewResult:
         max_flag_severity = max(
             (_RISK_ORDER[flag.severity] for flag in body.interaction_risk_flags),
             default=-1,
@@ -308,7 +317,9 @@ class HumanCompatibilityRepository:
             review_notes=row["review_notes"],
             mitigations_json=_load_json(row["mitigations_json"], None),
             runtime_turn_id=row["runtime_turn_id"],
-            principles_checked=_load_json(row["principles_checked_json"], list(_PRINCIPLES_CHECKED)),
+            principles_checked=_load_json(
+                row["principles_checked_json"], list(_PRINCIPLES_CHECKED)
+            ),
             mitigations_required=bool(row["mitigations_required"]),
             created_at=row["created_at"],
         )

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import httpx
 import pytest
-
 from main import app
 
 
@@ -273,7 +272,10 @@ async def test_dangling_memory_relationship_ids_do_not_suppress_unrelated_items(
         "/v1/runtime/memory-hygiene/evaluate",
         _base(
             items=[
-                _item("msg-1", "active", memory_id="active-memory-id", superseded_by="missing-memory-id"),
+                _item(
+                    "msg-1", "active",
+                    memory_id="active-memory-id", superseded_by="missing-memory-id",
+                ),
                 _item(
                     "msg-2",
                     "corrected",
@@ -301,7 +303,10 @@ async def test_runtime_event_payload_is_aggregate_only_without_item_identities_o
         _base(
             items=[
                 _item("msg-1", "active", memory_id="memory-1"),
-                _item("msg-2", "stale", memory_id="memory-2", source_kind="message", confidence=0.8),
+                _item(
+                    "msg-2", "stale", memory_id="memory-2",
+                    source_kind="message", confidence=0.8,
+                ),
             ]
         ),
     )
