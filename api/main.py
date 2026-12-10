@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException, Path, Query
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from models import (
     ActionAuthorityDecisionRequest,
     ActionAuthorityDecisionResponse,
@@ -293,6 +293,7 @@ _WORLD_STATE_ERROR_STATUS = {
 }
 
 _CAPABILITY_ERROR_STATUS = {
+    "mcp_proposal_required": 409,
     "trusted_verifier_registry_invalid": 500,
     "runtime_session_mismatch": 400,
     "runtime_turn_session_mismatch": 400,
@@ -1552,3 +1553,23 @@ def _scene_policy_detail(scene) -> ScenePolicyDetail:
         recall_policy_json=scene.recall_policy_json,
         format_policy_json=scene.format_policy_json,
     )
+
+
+@app.post("/v1/capabilities/mcp-proposals")
+async def mcp_write_proposal(request: Request):
+    # Parse here so validation errors cannot echo arbitrary private arguments.
+    from models import MCPWriteProposalRequest
+    from services.capability_authorization import manage_mcp_write_proposal
+
+    try:
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 131072:
+                raise ValueError("mcp_request_limit")
+            raw.extend(chunk)
+        body = MCPWriteProposalRequest.model_validate_json(raw)
+        return manage_mcp_write_proposal(body)
+    except (ValueError, TypeError, RuntimeError):
+        raise HTTPException(status_code=409, detail="mcp_proposal_rejected") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="mcp_proposal_unavailable") from None

@@ -8,6 +8,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 from models import (
     ActionAuthorityDecision,
     ActionAuthorityDecisionRequest,
@@ -40,6 +42,8 @@ from models import (
     CapabilityRegistryRecord,
     CapabilityRevalidationSelector,
     DryRunEffect,
+    MCPWriteProposalRequest,
+    MCPWriteProposalResponse,
     RelationshipSelectRequest,
     RuntimeIdentityResolveRequest,
     SurfaceBinding,
@@ -101,6 +105,17 @@ _OPERATION_CLASS_BY_KIND: dict[CapabilityOperationKind, CapabilityOperationClass
 class RegisteredCapability:
     record: CapabilityRegistryRecord
     match_phrases: tuple[str, ...]
+
+
+_MCP_WRITE_POLICY = CapabilityRegistryRecord(
+    capability_id="mcp.write", display_name="Proposed MCP write", domain="external_action",
+    description="Execute an exact catalog-bound MCP proposal after explicit confirmation.",
+    operation_kind="state_change", risk_level="high_requires_confirmation",
+    requires_confirmation=True,
+    allowed_surfaces=["desktop", "dev", "telegram", "voice_private"],
+    allowed_personas=["default_assistant", "home_operator", "technical_architect"],
+    reversible=False, dry_run_supported=False, verification_supported=False, audit_required=True,
+)
 
 
 _CAPABILITY_REGISTRY: tuple[RegisteredCapability, ...] = (
@@ -298,6 +313,8 @@ def _find_registered_capability(text: str) -> RegisteredCapability | None:
 
 
 def _registered_capability_by_id(capability_id: str) -> RegisteredCapability | None:
+    if capability_id == "mcp.write":
+        return RegisteredCapability(_MCP_WRITE_POLICY, ())
     for capability in _CAPABILITY_REGISTRY:
         if capability.record.capability_id == capability_id:
             return capability
@@ -521,6 +538,22 @@ class CapabilityAuthorizationRepository:
                 """
             )
 
+        with self._connect("schema_initialization") as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in conn.execute(
+                "PRAGMA table_info(capability_confirmation_challenges)"
+            )}
+            for name, declaration in {
+                "proposal_json": "TEXT", "proposal_revision": "INTEGER",
+                "proposal_outcome": "TEXT",
+            }.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE capability_confirmation_challenges "
+                                 f"ADD COLUMN {name} {declaration}")
+            conn.execute("CREATE INDEX IF NOT EXISTS mcp_proposal_retention "
+                         "ON capability_confirmation_challenges(created_at) "
+                         "WHERE proposal_json IS NOT NULL")
+
     def authorize(
         self, body: CapabilityAuthorizationRequest, *, observation_refs: list[str] | None = None,
         protected_contexts: list[tuple[str, Any, Any]] | None = None,
@@ -529,6 +562,8 @@ class CapabilityAuthorizationRepository:
             return self._authorize_strict(
                 body, observation_refs=observation_refs, protected_contexts=protected_contexts,
             )
+        if body.capability_id == "mcp.write" and body.authorization_phase != "exposure":
+            raise RuntimeError("mcp_proposal_required")
         _session_and_turn(body)
         identity = resolve_runtime_identity(
             RuntimeIdentityResolveRequest(
@@ -801,6 +836,8 @@ class CapabilityAuthorizationRepository:
             row = self._challenge_row(conn, body.owner_id, body.confirmation_challenge_ref)
             if row is None:
                 raise RuntimeError("confirmation_challenge_not_found")
+            if row["proposal_json"] is not None:
+                raise RuntimeError("mcp_proposal_required")
             reason = self._challenge_base_mismatch(row, body)
             if reason:
                 raise RuntimeError("confirmation_challenge_mismatch")
@@ -2120,3 +2157,252 @@ def clear_capability_authorization_for_tests(db_path: Path | None = None) -> Non
 def configure_capability_registry_for_tests(*, available: bool = True) -> None:
     global _CAPABILITY_REGISTRY_AVAILABLE
     _CAPABILITY_REGISTRY_AVAILABLE = available
+
+
+_MCP_SCHEMA_KEYS = {
+    "type", "properties", "required", "additionalProperties", "items", "enum", "const",
+    "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "minProperties", "maxProperties",
+    "title", "description", "$schema",
+}
+
+
+def _bounded_mcp_json(value, *, max_nodes=2048):
+    # Reject non-JSON Python values too; service calls need the same bounds as HTTP calls.
+    import math
+
+    remaining = max_nodes
+
+    def visit(item, depth):
+        nonlocal remaining
+        remaining -= 1
+        if depth > 12 or remaining < 0:
+            raise ValueError("mcp_payload_limit")
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if not isinstance(key, str) or len(key) > 2000:
+                    raise ValueError("mcp_payload_invalid")
+                visit(child, depth + 1)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child, depth + 1)
+        elif item is not None and type(item) not in {str, int, float, bool}:
+            raise ValueError("mcp_payload_invalid")
+        elif isinstance(item, float) and not math.isfinite(item):
+            raise ValueError("mcp_payload_invalid")
+
+    visit(value, 0)
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False)
+    if len(encoded.encode("utf-8")) > 65536:
+        raise ValueError("mcp_payload_limit")
+    return encoded
+
+
+def _mcp_descriptor_data(descriptor):
+    data = descriptor.model_dump()
+    encoded = _bounded_mcp_json(data)
+    schema = descriptor.input_schema
+    _bounded_mcp_json(schema, max_nodes=256)
+
+    def check(node):
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict) or set(node) - _MCP_SCHEMA_KEYS:
+            raise ValueError("mcp_schema_unsupported")
+        for child in node.get("properties", {}).values():
+            check(child)
+        for key in ("items", "additionalProperties"):
+            if key in node:
+                check(node[key])
+
+    # No reference resolution, regex evaluation, recursive or combinatorial schemas.
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError:
+        raise ValueError("mcp_schema_invalid") from None
+    check(schema)
+    if schema.get("type") != "object":
+        raise ValueError("mcp_schema_object_required")
+    errors = sorted({"missing_required_argument" if error.validator == "required"
+                     else "invalid_arguments"
+                     for error in Draft202012Validator(schema).iter_errors(descriptor.arguments)})
+    return encoded, "sha256:" + sha256(encoded.encode("utf-8")).hexdigest(), errors
+
+
+def _mcp_policy(body):
+    # Descriptor text, annotations and caller permission claims never enter policy.
+    if not _CAPABILITY_REGISTRY_AVAILABLE:
+        raise ValueError("mcp_write_policy_unavailable")
+    request = CapabilityAuthorizationRequest(
+        request_id=body.request_id, owner_id=body.owner_id,
+        conversation_id=body.conversation_id, surface=body.surface,
+        runtime_session_id=body.runtime_session_id, runtime_turn_id=body.runtime_turn_id,
+        active_persona_id=body.active_persona_id,
+        persona_selection_mode=body.persona_selection_mode,
+        persona_selection_ref=body.persona_selection_ref,
+        expected_thread_revision=body.expected_thread_revision,
+        authorization_phase="exposure", capability_id="mcp.write",
+        capability_domain=_MCP_WRITE_POLICY.domain, operation_class="external_write",
+        supported_surfaces=_MCP_WRITE_POLICY.allowed_surfaces,
+    )
+    result = capability_authorization_repository().authorize(request).result
+    if result.decision_code != "allowed":
+        raise ValueError("mcp_write_policy_denied")
+
+
+def _mcp_current_turn(conn, body):
+    row = conn.execute(
+        """SELECT t.* FROM conversation_runtime_turns t
+           JOIN conversation_runtime_sessions s ON s.runtime_session_id = t.runtime_session_id
+           WHERE t.runtime_turn_id = ? AND t.runtime_session_id = ?
+           AND s.owner_id = ? AND s.conversation_id = ? AND s.surface = ?""",
+        (body.runtime_turn_id, body.runtime_session_id, body.owner_id,
+         body.conversation_id, body.surface),
+    ).fetchone()
+    latest = conn.execute(
+        "SELECT runtime_turn_id FROM conversation_runtime_turns "
+        "WHERE runtime_session_id = ? ORDER BY id DESC LIMIT 1", (body.runtime_session_id,),
+    ).fetchone()
+    if row is None or row["turn_status"] in {"completed", "abandoned"} or (
+        latest is None or latest[0] != body.runtime_turn_id
+    ):
+        raise ValueError("mcp_turn_not_current")
+
+
+def manage_mcp_write_proposal(body: MCPWriteProposalRequest) -> MCPWriteProposalResponse:
+    """Durable approval and dispatch reservation; external execution belongs to CO."""
+    repository = capability_authorization_repository()
+    _session_and_turn(body)
+    _mcp_policy(body)
+    incoming = _mcp_descriptor_data(body.descriptor) if body.descriptor else None
+    now = _now()
+    dispatch_allowed = False
+    proposal_id = body.proposal_id or "mcp_" + sha256(_json([
+        body.owner_id, body.conversation_id, body.runtime_session_id, body.request_id,
+    ]).encode()).hexdigest()
+    with repository._connect("mcp_proposal") as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _mcp_current_turn(conn, body)
+        # Retain private payloads for at most one day, swept on proposal traffic.
+        cutoff = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        conn.execute("DELETE FROM capability_confirmation_challenges "
+                     "WHERE proposal_json IS NOT NULL AND created_at < ?", (cutoff,))
+        row = repository._challenge_row(conn, body.owner_id, proposal_id)
+        if row is not None and (row["proposal_json"] is None or
+                               row["conversation_id"] != body.conversation_id or
+                               row["runtime_session_id"] != body.runtime_session_id):
+            raise ValueError("mcp_proposal_not_found")
+        if body.operation == "prepare":
+            assert incoming is not None
+            if row is not None:
+                if row["proposal_json"] != incoming[0]:
+                    raise ValueError("mcp_request_conflict")
+            else:
+                count = conn.execute(
+                    "SELECT count(*) FROM capability_confirmation_challenges "
+                    "WHERE owner_id = ? AND proposal_json IS NOT NULL", (body.owner_id,),
+                ).fetchone()[0]
+                if count >= 100:
+                    raise ValueError("mcp_proposal_limit")
+                conn.execute(
+                    """INSERT INTO capability_confirmation_challenges (
+                       confirmation_challenge_ref, owner_id, conversation_id, runtime_session_id,
+                       originating_runtime_turn_id, originating_request_id, capability_id,
+                       operation_class, argument_digest, status, issued_at, expires_at,
+                       created_at, updated_at, proposal_json, proposal_revision)
+                       VALUES (?, ?, ?, ?, ?, ?, 'mcp.write', 'external_write', ?, ?, ?, ?,
+                               ?, ?, ?, 1)""",
+                    (proposal_id, body.owner_id, body.conversation_id, body.runtime_session_id,
+                     body.runtime_turn_id, body.request_id, incoming[1],
+                     "clarification_required" if incoming[2] else "issued", now,
+                     (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                     now, now, incoming[0]),
+                )
+        else:
+            if row is None:
+                raise ValueError("mcp_proposal_not_found")
+            if body.revision is not None and body.revision != row["proposal_revision"]:
+                raise ValueError("mcp_revision_conflict")
+            expired = _parse_ts(row["expires_at"]) <= datetime.now(UTC)
+            if body.operation not in {"read", "outcome"} and expired:
+                raise ValueError("mcp_proposal_expired")
+            if body.operation in {"revise", "confirm", "cancel"} and (
+                row["consumed_at"] or row["status"] not in {
+                    "issued", "accepted", "clarification_required",
+                }
+            ):
+                raise ValueError("mcp_proposal_terminal")
+            if body.operation == "revise":
+                assert incoming is not None
+                conn.execute(
+                    """UPDATE capability_confirmation_challenges
+                       SET proposal_json = ?, argument_digest = ?, proposal_revision =
+                       proposal_revision + 1, status = ?, originating_runtime_turn_id = ?,
+                       issued_at = ?, confirmed_at = NULL, confirmed_runtime_turn_id = NULL,
+                       updated_at = ? WHERE confirmation_challenge_ref = ?""",
+                    (incoming[0], incoming[1],
+                     "clarification_required" if incoming[2] else "issued",
+                     body.runtime_turn_id, now, now, proposal_id),
+                )
+            elif body.operation == "confirm":
+                if row["status"] == "clarification_required":
+                    raise ValueError("mcp_arguments_incomplete")
+                if repository._dispatch_turn_current_reason(conn, row, body):
+                    raise ValueError("mcp_confirmation_turn_invalid")
+                conn.execute(
+                    "UPDATE capability_confirmation_challenges SET status = 'accepted', "
+                    "confirmed_runtime_turn_id = ?, confirmed_at = ?, updated_at = ? "
+                    "WHERE confirmation_challenge_ref = ?",
+                    (body.runtime_turn_id, now, now, proposal_id),
+                )
+            elif body.operation == "cancel":
+                conn.execute("UPDATE capability_confirmation_challenges SET status = 'cancelled', "
+                             "updated_at = ? WHERE confirmation_challenge_ref = ?",
+                             (now, proposal_id))
+            elif body.operation == "dispatch":
+                assert incoming is not None
+                if incoming[0] != row["proposal_json"] or incoming[2]:
+                    raise ValueError("mcp_descriptor_changed")
+                if row["consumed_at"] or row["status"] != "accepted":
+                    raise ValueError("mcp_dispatch_not_available")
+                if row["confirmed_runtime_turn_id"] != body.runtime_turn_id or (
+                    repository._dispatch_turn_current_reason(conn, row, body)
+                ):
+                    raise ValueError("mcp_confirmation_turn_invalid")
+                # Approval consumption and unknown-effect state share one durable transaction.
+                conn.execute(
+                    "UPDATE capability_confirmation_challenges SET consumed_at = ?, "
+                    "status = 'dispatch_unknown', updated_at = ? "
+                    "WHERE confirmation_challenge_ref = ?", (now, now, proposal_id),
+                )
+                dispatch_allowed = True
+            elif body.operation == "outcome":
+                outcome = _json({"execution_status": body.execution_status,
+                                 "verification_status": body.verification_status})
+                if not row["consumed_at"]:
+                    raise ValueError("mcp_not_dispatched")
+                if (row["proposal_outcome"] is not None
+                        and row["proposal_outcome"] != outcome):
+                    raise ValueError("mcp_outcome_conflict")
+                conn.execute(
+                    "UPDATE capability_confirmation_challenges SET status = ?, "
+                    "proposal_outcome = ?, updated_at = ? WHERE confirmation_challenge_ref = ?",
+                    (body.execution_status, outcome, now, proposal_id),
+                )
+        row = repository._challenge_row(conn, body.owner_id, proposal_id)
+        stored = json.loads(row["proposal_json"])
+        outcome = _load_json(row["proposal_outcome"], {})
+        status = row["status"]
+        if not row["consumed_at"] and status != "cancelled" and (
+            _parse_ts(row["expires_at"]) <= datetime.now(UTC)
+        ):
+            status = "expired"
+        result = MCPWriteProposalResponse(
+            proposal_id=proposal_id, revision=row["proposal_revision"], status=status,
+            expires_at=row["expires_at"], descriptor=stored, argument_digest=row["argument_digest"],
+            dispatch_allowed=dispatch_allowed,
+            verification_status=outcome.get("verification_status", "unsupported"),
+        )
+        result.validation_errors = _mcp_descriptor_data(result.descriptor)[2]
+    return result

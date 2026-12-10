@@ -60,3 +60,36 @@ credentials.
 Optional integration failures must remain bounded and must fail closed or
 degrade according to their documented contract. Validation output should not
 include unrestricted dependency responses or stack traces.
+
+## MCP write proposals
+
+Run the focused synthetic contract tests with:
+
+```bash
+api/.venv/bin/python -m pytest -q api/tests/test_mcp_write_proposals.py
+```
+
+The suite exercises spreadsheet row append, GitHub issue comment, and an
+unfamiliar nested operation through the same proposal endpoint. It covers
+complete Unicode/long payload readback after reopening storage, schema
+validation and missing fields, correction and stale revisions, cancellation,
+expiry, scope isolation, legacy-confirmation rejection, concurrent revision and
+dispatch requests, terminal outcome retries, unsupported verification, additive
+schema upgrade, retention, and argument exclusion from runtime events.
+
+For a disposable HTTP proof, start the existing API with both
+`COGNITIVE_RUNTIME_DB_PATH` and `COMPANION_CONTRACTS_DB_PATH` pointing into a new
+temporary directory, then run `CR_BASE=http://127.0.0.1:<port> make smoke`.
+Prepare a synthetic proposal, stop that local process, and restart it against
+the same temporary databases. Read the exact descriptor back, complete the
+originating turn, start a confirmation turn, and confirm that revision. Race
+several identical dispatch requests: exactly one may return
+`dispatch_allowed: true`; subsequent reads must say `dispatch_unknown` until an
+outcome is reported. Report `unknown` and verify a repeated dispatch is rejected.
+Do not execute a real MCP tool during this proof. Stop the disposable service
+and remove its temporary state afterward.
+
+The proposal contract tests and HTTP proof establish runtime behavior only.
+They do not demonstrate live voice transcription, provider tool selection, or
+real Sheets/GitHub effects. Tool-specific verification is unsupported; tests
+must not treat an executor's completed report as independently verified state.
