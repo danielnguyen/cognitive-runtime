@@ -76,6 +76,16 @@ validation and missing fields, correction and stale revisions, cancellation,
 expiry, scope isolation, legacy-confirmation rejection, concurrent revision and
 dispatch requests, terminal outcome retries, unsupported verification, additive
 schema upgrade, retention, and argument exclusion from runtime events.
+It also covers ID-free lookup, empty and ambiguous results, exact-scope and
+current-turn isolation, accepted approval binding, and competing lookup,
+revision, cancellation and confirmation requests.
+
+`test_http_process_restart_lookup_and_concurrent_dispatch` starts and stops real
+local Uvicorn processes against the disposable test databases. It recovers a
+clarification-required proposal without an ID, corrects it, restarts again,
+and checks exact revision-2 Unicode descriptor readback. Four competing HTTP
+dispatch requests grant exactly one reservation; a further process restart
+preserves the unknown effect and prevents repeat dispatch. No MCP tool executes.
 
 For a disposable HTTP proof, start the existing API with both
 `COGNITIVE_RUNTIME_DB_PATH` and `COMPANION_CONTRACTS_DB_PATH` pointing into a new

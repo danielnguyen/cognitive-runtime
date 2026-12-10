@@ -43,6 +43,7 @@ from models import (
     CapabilityRegistryRecord,
     CapabilityRevalidationSelector,
     DryRunEffect,
+    MCPWriteProposalLookupResponse,
     MCPWriteProposalRequest,
     MCPWriteProposalResponse,
     RelationshipSelectRequest,
@@ -2273,7 +2274,9 @@ def _mcp_current_turn(conn, body):
         raise ValueError("mcp_turn_not_current")
 
 
-def manage_mcp_write_proposal(body: MCPWriteProposalRequest) -> MCPWriteProposalResponse:
+def manage_mcp_write_proposal(
+    body: MCPWriteProposalRequest,
+) -> MCPWriteProposalResponse | MCPWriteProposalLookupResponse:
     """Durable approval and dispatch reservation; external execution belongs to CO."""
     repository = capability_authorization_repository()
     _session_and_turn(body)
@@ -2298,6 +2301,23 @@ def manage_mcp_write_proposal(body: MCPWriteProposalRequest) -> MCPWriteProposal
             ).fetchone()
             if row is not None:
                 proposal_id = row["confirmation_challenge_ref"]
+        elif body.operation == "read" and body.proposal_id is None:
+            # Discover only within the authorized scope, at the same serialization
+            # boundary as correction, cancellation, confirmation and consumption.
+            rows = conn.execute(
+                "SELECT * FROM capability_confirmation_challenges WHERE owner_id = ? "
+                "AND conversation_id = ? AND runtime_session_id = ? "
+                "AND proposal_json IS NOT NULL AND consumed_at IS NULL "
+                "AND status IN ('issued', 'clarification_required', 'accepted') "
+                "AND julianday(expires_at) > julianday(?) LIMIT 2",
+                (body.owner_id, body.conversation_id, body.runtime_session_id, _now()),
+            ).fetchall()
+            if len(rows) != 1:
+                return MCPWriteProposalLookupResponse(
+                    status="not_found" if not rows else "ambiguous",
+                )
+            row = rows[0]
+            proposal_id = row["confirmation_challenge_ref"]
         else:
             row = repository._challenge_row(conn, body.owner_id, proposal_id)
         if row is not None and (row["proposal_json"] is None or
