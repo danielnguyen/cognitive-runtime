@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -2280,9 +2281,7 @@ def manage_mcp_write_proposal(body: MCPWriteProposalRequest) -> MCPWriteProposal
     incoming = _mcp_descriptor_data(body.descriptor) if body.descriptor else None
     now = _now()
     dispatch_allowed = False
-    proposal_id = body.proposal_id or "mcp_" + sha256(_json([
-        body.owner_id, body.conversation_id, body.runtime_session_id, body.request_id,
-    ]).encode()).hexdigest()
+    proposal_id = body.proposal_id or "mcp_" + uuid4().hex
     with repository._connect("mcp_proposal") as conn:
         conn.execute("BEGIN IMMEDIATE")
         _mcp_current_turn(conn, body)
@@ -2290,7 +2289,17 @@ def manage_mcp_write_proposal(body: MCPWriteProposalRequest) -> MCPWriteProposal
         cutoff = (datetime.now(UTC) - timedelta(days=1)).isoformat()
         conn.execute("DELETE FROM capability_confirmation_challenges "
                      "WHERE proposal_json IS NOT NULL AND created_at < ?", (cutoff,))
-        row = repository._challenge_row(conn, body.owner_id, proposal_id)
+        if body.operation == "prepare":
+            row = conn.execute(
+                "SELECT * FROM capability_confirmation_challenges WHERE owner_id = ? "
+                "AND conversation_id = ? AND runtime_session_id = ? "
+                "AND originating_request_id = ? AND proposal_json IS NOT NULL",
+                (body.owner_id, body.conversation_id, body.runtime_session_id, body.request_id),
+            ).fetchone()
+            if row is not None:
+                proposal_id = row["confirmation_challenge_ref"]
+        else:
+            row = repository._challenge_row(conn, body.owner_id, proposal_id)
         if row is not None and (row["proposal_json"] is None or
                                row["conversation_id"] != body.conversation_id or
                                row["runtime_session_id"] != body.runtime_session_id):

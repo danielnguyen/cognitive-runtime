@@ -151,7 +151,11 @@ def test_scope_isolation(change):
 def test_concurrent_consumption_and_unknown_recovery():
     client = TestClient(app)
     scope = turn(client)
-    proposal = call(client, scope, 'prepare', descriptor=descriptor())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        preparations = list(pool.map(
+            lambda _: call(client, scope, 'prepare', descriptor=descriptor()), range(4)))
+    assert all(proposal == preparations[0] for proposal in preparations)
+    proposal = preparations[0]
     scope = turn(client, scope)
     call(client, scope, 'confirm', proposal)
     body = {**scope, 'operation': 'dispatch', 'proposal_id': proposal['proposal_id'],
@@ -206,6 +210,12 @@ def test_upgrade_from_existing_schema_and_payload_retention():
                      ((datetime.now(UTC) - timedelta(days=2)).isoformat(),))
     call(client, {**scope, 'request_id': 'retention-sweep'}, 'prepare', descriptor=descriptor())
     call(client, scope, 'read', proposal, expected=409)
+    replacement = call(client, scope, 'prepare', descriptor=descriptor('replacement'))
+    assert replacement['proposal_id'] != proposal['proposal_id']
+    assert replacement['revision'] == proposal['revision'] == 1
+    scope = turn(client, scope)
+    call(client, scope, 'confirm', proposal, expected=409)
+    call(client, scope, 'confirm', replacement)
 
 
 def test_registry_unavailable_strict_mode_and_wrong_surface_fail_closed():

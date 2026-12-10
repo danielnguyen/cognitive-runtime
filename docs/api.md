@@ -520,7 +520,7 @@ The response includes the unchanged descriptor above and these control fields
 
 ```json
 {
-  "proposal_id": "mcp_<server-generated-hash>",
+  "proposal_id": "mcp_<server-generated-id>",
   "revision": 1,
   "status": "issued",
   "expires_at": "2026-12-01T12:05:00+00:00",
@@ -540,7 +540,7 @@ affirmative user turn submits the new current-turn scope with:
 ```json
 {
   "operation": "confirm",
-  "proposal_id": "mcp_<server-generated-hash>",
+  "proposal_id": "mcp_<server-generated-id>",
   "revision": 1
 }
 ```
@@ -588,8 +588,10 @@ contract as the synthetic row append, with its own catalog identity and schema.
 Proposals expire five minutes after preparation; corrections do not extend that
 window. Each owner may retain at most 100 proposals. Private payloads are swept
 on proposal traffic after 24 hours from creation; idle databases require their
-normal storage lifecycle to remove old data. Request IDs deduplicate preparation
-within retained state. After retention expires there is no deduplication receipt:
+normal storage lifecycle to remove old data. Use a distinct request ID for each new proposal, including multiple proposals
+within one conversation turn. Retrying that preparation request ID deduplicates
+within retained state. Proposal IDs are never reused, including after retention
+cleanup, so an old revision handle cannot approve a newly prepared proposal. After retention expires there is no deduplication receipt:
 CO must never use a fresh preparation as a retry of an uncertain external effect.
 Responses are private owner-scoped state, not trace material. Do not copy the
 descriptor or response into logs, diagnostic events, BMS traces or provider-visible
