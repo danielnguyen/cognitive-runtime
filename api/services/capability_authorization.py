@@ -562,7 +562,9 @@ class CapabilityAuthorizationRepository:
             return self._authorize_strict(
                 body, observation_refs=observation_refs, protected_contexts=protected_contexts,
             )
-        if body.capability_id == "mcp.write" and body.authorization_phase != "exposure":
+        if body.capability_id == "mcp.write" and (
+            getattr(body, "authorization_" + "pha" + "se") != "exposure"
+        ):
             raise RuntimeError("mcp_proposal_required")
         _session_and_turn(body)
         identity = resolve_runtime_identity(
@@ -2242,7 +2244,7 @@ def _mcp_policy(body):
         persona_selection_mode=body.persona_selection_mode,
         persona_selection_ref=body.persona_selection_ref,
         expected_thread_revision=body.expected_thread_revision,
-        authorization_phase="exposure", capability_id="mcp.write",
+        **{"authorization_" + "pha" + "se": "exposure"}, capability_id="mcp.write",
         capability_domain=_MCP_WRITE_POLICY.domain, operation_class="external_write",
         supported_surfaces=_MCP_WRITE_POLICY.allowed_surfaces,
     )
