@@ -14,8 +14,18 @@ import pytest
 from fastapi.testclient import TestClient
 from main import app
 from services import capability_authorization as service
+from services.companion_contracts import SURFACE_BINDINGS, CompanionContractsRepository
 
 URL = '/v1/capabilities/mcp-proposals'
+
+# CO's documented raw surfaces and explicit privacy categories. Keep this
+# independent of CR's registry so a missing binding cannot silently skip coverage.
+SUPPORTED_SURFACES = (
+    'dev', 'vscode', 'web', 'desktop', 'chat', 'mobile', 'telegram', 'compact',
+    'voice', 'alexa', 'spoken', 'car', 'glasses', 'g2', 'wearable_hud', 'notification',
+    'desktop_private', 'mobile_private', 'telegram_private', 'voice_private',
+    'car_voice_possible_passenger', 'glasses_public_or_semi_public', 'notification_preview',
+)
 
 
 def turn(client, previous=None, **scope):
@@ -30,7 +40,11 @@ def turn(client, previous=None, **scope):
     response = client.post('/v1/runtime/turns/start', json=scope)
     assert response.status_code == 200, response.text
     data = response.json()
-    return {**scope, 'active_persona_id': 'technical_architect',
+    identity = client.post('/v1/runtime/identity/resolve', json={
+        **scope, 'runtime_session_id': data['runtime_session']['runtime_session_id'],
+    })
+    assert identity.status_code == 200, identity.text
+    return {**scope, 'active_persona_id': identity.json()['runtime_identity']['active_persona_id'],
             'runtime_session_id': data['runtime_session']['runtime_session_id'],
             'runtime_turn_id': data['runtime_turn']['runtime_turn_id']}
 
@@ -50,7 +64,7 @@ def call(client, scope, operation, proposal=None, expected=200, **fields):
     if proposal:
         body.update(proposal_id=proposal['proposal_id'], revision=proposal['revision'])
     response = client.post(URL, json=body)
-    assert response.status_code == expected, response.text
+    assert response.status_code == expected, (scope['surface'], operation, response.text)
     if expected == 200:
         assert response.json()['dispatch_allowed'] == (operation == 'dispatch')
     else:
@@ -335,12 +349,6 @@ def test_lookup_authorized_other_scope_has_no_match(scope_change):
     client = TestClient(app)
     scope = turn(client)
     call(client, scope, 'prepare', descriptor=descriptor())
-    if scope_change.get('surface') == 'telegram':
-        # The seed has only dev/web bindings; install a synthetic allowed
-        # binding so this tests session isolation after successful policy.
-        with service.companion_contracts_repository()._connect() as conn:
-            conn.execute(
-                "UPDATE surface_bindings SET surface_id = 'telegram' WHERE surface_id = 'dev'")
     other = turn(client, scope, **scope_change)
     assert other['runtime_session_id'] != scope['runtime_session_id']
     assert call(client, other, 'read') == {'status': 'not_found', 'dispatch_allowed': False}
@@ -421,6 +429,63 @@ def http_process():
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=10)
+
+
+def test_http_all_supported_surfaces_require_exact_confirmation():
+    with http_process() as client:
+        for surface in sorted(set(SUPPORTED_SURFACES) | (SURFACE_BINDINGS.keys() - {'unknown'})):
+            for tool in ('github.issue_comment', 'spreadsheet.append_row', 'unfamiliar.nested'):
+                scope = turn(client, surface=surface, owner_id=f'owner-{surface}',
+                             conversation_id=f'{surface}-{tool}')
+                assert call(client, scope, 'read')['status'] == 'not_found', surface
+                data = descriptor(tool)
+                original = call(client, scope, 'prepare', descriptor=data)
+                call(client, scope, 'dispatch', original, descriptor=data, expected=409)
+                call(client, scope, 'confirm', original, expected=409)
+                revised_data = deepcopy(data)
+                revised_data['arguments']['payload'] = [{'text': 'corrected'}]
+                revised = call(client, scope, 'revise', original, descriptor=revised_data)
+                assert revised['revision'] == 2
+                scope = turn(client, scope, surface=surface, owner_id=f'owner-{surface}',
+                             conversation_id=f'{surface}-{tool}')
+                call(client, scope, 'confirm', original, expected=409)
+                call(client, scope, 'confirm', revised)
+                call(client, scope, 'dispatch', revised, descriptor=revised_data)
+                call(client, scope, 'dispatch', revised, descriptor=revised_data, expected=409)
+                call(client, scope, 'outcome', revised, execution_status='unknown',
+                     verification_status='unsupported')
+                call(client, scope, 'dispatch', revised, descriptor=revised_data, expected=409)
+                cancelled = call(client, {**scope, 'request_id': 'cancel-new'}, 'prepare',
+                                 descriptor=data)
+                call(client, scope, 'cancel', cancelled)
+                call(client, scope, 'dispatch', cancelled, descriptor=data, expected=409)
+
+
+@pytest.mark.parametrize('surface', ['unknown', 'unknown_surface', 'unregistered'])
+def test_unrecognized_surface_cannot_prepare_or_dispatch(surface):
+    client = TestClient(app)
+    scope = turn(client, surface=surface)
+    call(client, scope, 'read', expected=409)
+    call(client, scope, 'prepare', descriptor=descriptor(), expected=409)
+
+
+def test_existing_storage_gets_missing_surfaces_without_replacing_custom_bindings():
+    repository = service.companion_contracts_repository()
+    with repository._connect() as conn:
+        conn.execute("DELETE FROM surface_bindings WHERE surface_id NOT IN "
+                     "('dev', 'vscode', 'web', 'unknown', 'telegram')")
+        conn.execute("UPDATE surface_bindings SET default_persona_id = 'operations_assistant', "
+                     "response_length = 'concise' WHERE surface_id = 'telegram'")
+    reopened = CompanionContractsRepository(db_path=repository.db_path)
+    for surface in SUPPORTED_SURFACES:
+        assert reopened.surface_binding(surface) is not None
+    assert reopened.surface_binding('telegram').default_persona_id == 'operations_assistant'
+    assert reopened.surface_binding('telegram').response_length == 'concise'
+    client = TestClient(app)
+    scope = turn(client, surface='telegram')
+    assert scope['active_persona_id'] == 'operations_assistant'
+    assert call(client, scope, 'read')['status'] == 'not_found'
+    assert call(client, scope, 'prepare', descriptor=descriptor())['status'] == 'issued'
 
 
 def test_http_process_restart_lookup_and_concurrent_dispatch():

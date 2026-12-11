@@ -10,6 +10,12 @@ Before trusting evidence or modifying code, verify the repository origin, clean 
 
 Preserve owner/thread isolation, privacy, source truth, action permissions, canonical persistence, independent review and owner-controlled merges/deployments. Stop the affected action on a genuine synchronization, integrity, access or safety failure; do not add permissions or bypass checks to proceed.
 
+Shared conversation features must work across every supported surface. Derive
+surface coverage from the existing registry and exercise the actual runtime API;
+developer-only tests or mocked Telegram/voice tests are insufficient. Preserve
+surface-specific privacy and presentation rules, confirmation, and rejection of
+unrecognized surfaces. Do not silently limit a shared feature to selected surfaces.
+
 ## Local containment
 
 

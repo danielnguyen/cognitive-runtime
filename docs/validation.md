@@ -103,3 +103,15 @@ The proposal contract tests and HTTP proof establish runtime behavior only.
 They do not demonstrate live voice transcription, provider tool selection, or
 real Sheets/GitHub effects. Tool-specific verification is unsupported; tests
 must not treat an executor's completed report as independently verified state.
+
+`test_http_all_supported_surfaces_require_exact_confirmation` exercises all 23
+documented conversation surface identifiers and any additional registered
+surface through a real disposable HTTP process. It resolves each persona from
+the runtime instead of supplying a developer identity. For GitHub comments,
+spreadsheet appends and an unfamiliar nested tool, it checks pending lookup,
+preparation, revision, stale and same-turn approval rejection, cancellation,
+single dispatch reservation and unknown-effect no-retry behavior. No external
+tool executes. Unknown and unregistered surfaces retain their rejection tests.
+An existing-storage test verifies that missing bindings are added at startup
+without replacing a customized binding. MCP policy uses the surface and persona
+registries, rather than maintaining a second subset of supported identities.

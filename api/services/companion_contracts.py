@@ -277,6 +277,22 @@ SURFACE_BINDINGS = {
     },
 }
 
+# Match the established conversation surfaces and category identifiers. Privacy
+# categories still govern disclosure separately; a binding does not approve an
+# action. Existing persisted bindings are retained by INSERT OR IGNORE below.
+for _surface in (
+    "desktop", "chat", "mobile", "telegram", "compact", "voice", "alexa", "spoken",
+    "car", "glasses", "g2", "wearable_hud", "notification", "desktop_private",
+    "mobile_private", "telegram_private", "voice_private", "car_voice_possible_passenger",
+    "glasses_public_or_semi_public", "notification_preview",
+):
+    SURFACE_BINDINGS[_surface] = {
+        **SURFACE_BINDINGS["web"],
+        "surface_id": _surface,
+        "surface_type": _surface,
+        "surface_display_name": _surface.replace("_", " ").title(),
+    }
+
 
 @dataclass(frozen=True)
 class CompanionProfileRecord:
