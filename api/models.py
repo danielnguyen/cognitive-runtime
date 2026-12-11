@@ -3932,7 +3932,7 @@ class CapabilityRegistryRecord(BaseModel):
     operation_kind: CapabilityOperationKind
     risk_level: BoundedLabel
     requires_confirmation: bool
-    allowed_surfaces: list[BoundedLabel] = Field(default_factory=list, max_length=16)
+    allowed_surfaces: list[BoundedLabel] = Field(default_factory=list, max_length=32)
     allowed_personas: list[BoundedLabel] = Field(default_factory=list, max_length=16)
     reversible: bool
     dry_run_supported: bool
@@ -4323,7 +4323,7 @@ class CapabilityAuthorizationRequest(RuntimeStateResolveRequest):
     capability_domain: BoundedLabel
     operation_class: CapabilityOperationClass
     argument_digest: str | None = Field(default=None, max_length=120)
-    supported_surfaces: list[BoundedLabel] = Field(default_factory=list, max_length=16)
+    supported_surfaces: list[BoundedLabel] = Field(default_factory=list, max_length=32)
     relationship_requirements: list[CapabilityRelationshipRequirement] = Field(
         default_factory=list,
         max_length=16,

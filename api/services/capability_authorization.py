@@ -50,7 +50,11 @@ from models import (
     RuntimeIdentityResolveRequest,
     SurfaceBinding,
 )
-from services.companion_contracts import companion_contracts_repository
+from services.companion_contracts import (
+    PERSONA_PROFILES,
+    SURFACE_BINDINGS,
+    companion_contracts_repository,
+)
 from services.persona_containment import (
     consume_strict_persona_containment,
     validate_capability_tool_baseline,
@@ -114,8 +118,8 @@ _MCP_WRITE_POLICY = CapabilityRegistryRecord(
     description="Execute an exact catalog-bound MCP proposal after explicit confirmation.",
     operation_kind="state_change", risk_level="high_requires_confirmation",
     requires_confirmation=True,
-    allowed_surfaces=["desktop", "dev", "telegram", "voice_private"],
-    allowed_personas=["default_assistant", "home_operator", "technical_architect"],
+    allowed_surfaces=[surface for surface in SURFACE_BINDINGS if surface != "unknown"],
+    allowed_personas=list(PERSONA_PROFILES),
     reversible=False, dry_run_supported=False, verification_supported=False, audit_required=True,
 )
 

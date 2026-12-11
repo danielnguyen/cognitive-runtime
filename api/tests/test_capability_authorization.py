@@ -1337,11 +1337,12 @@ def test_unregistered_surface_cannot_borrow_registry_permissions_from_fallback_p
 
     client = TestClient(app)
     with companion_contracts_repository()._connect() as conn:
+        conn.execute("DELETE FROM surface_bindings WHERE surface_id = 'desktop'")
         conn.execute(
             "UPDATE surface_bindings SET default_persona_id = 'technical_architect' "
             "WHERE surface_id = 'unknown'",
         )
-    # desktop appears in the capability registry but has no configured surface binding.
+    # Remove the seeded binding to exercise an actually unregistered surface.
     payload, decision, _ = _strict_exposure_turn(client, surface="desktop")
     assert decision["active_persona_id"] == "technical_architect"
     assert decision["selection_source"] == "conservative_fallback"
@@ -5332,6 +5333,7 @@ def test_unregistered_surface_cannot_use_registry_surface_name_through_fallback(
     from services.companion_contracts import companion_contracts_repository
 
     with companion_contracts_repository()._connect() as conn:
+        conn.execute("DELETE FROM surface_bindings WHERE surface_id = 'desktop'")
         conn.execute("UPDATE surface_bindings SET default_persona_id = 'technical_architect' "
                      "WHERE surface_id = 'unknown'")
     client = TestClient(app)
