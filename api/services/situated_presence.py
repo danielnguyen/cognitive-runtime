@@ -8,6 +8,7 @@ from models import (
     SituatedPresenceReason,
     SituatedPresenceResult,
 )
+from services.companion_contracts import SURFACE_BINDINGS
 from services.runtime_state import (
     record_runtime_event,
     runtime_session_by_id,
@@ -297,6 +298,29 @@ def evaluate_situated_presence(
         raise RuntimeError("runtime_turn_not_current")
 
     result = _evaluate_policy(body)
+    governance = body.interaction_governance
+    restraint = body.restraint
+    if governance.profile_expression_allowed is not None:
+        result.profile_expression_allowed = (
+            governance.profile_expression_allowed
+            and body.surface in SURFACE_BINDINGS
+            and body.surface != "unknown"
+            and _surface_allows_commentary(body)
+            and governance.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
+            and governance.tension_level == "low"
+            and governance.privacy_sensitivity_hint == "normal"
+            and governance.confidence >= _MINIMUM_UPSTREAM_CONFIDENCE
+            and restraint.confidence >= _MINIMUM_UPSTREAM_CONFIDENCE
+            and not governance.action_allowed
+            and not governance.requires_confirmation
+            and restraint.restraint_policy in {
+                "answer_normally", "suppress_proactive_output"
+            }
+            and not restraint.brevity_preferred
+            and not restraint.clarification_preferred
+            and not result.silence_preferred
+            and result.response_posture in {"direct", "reflective", "playful"}
+        )
     record_runtime_event(
         runtime_session_id=body.runtime_session_id,
         runtime_turn_id=body.runtime_turn_id,

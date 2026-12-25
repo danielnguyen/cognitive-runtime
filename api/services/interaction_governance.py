@@ -11,6 +11,7 @@ from models import (
     InteractionGovernanceKind,
     InteractionGovernanceResult,
 )
+from services.companion_contracts import SURFACE_BINDINGS
 from services.runtime_state import (
     record_runtime_event,
     resolve_runtime_session,
@@ -649,6 +650,22 @@ def evaluate_interaction_governance(
         runtime_session_id = session.runtime_session_id
 
     result = _classify(body)
+    if body.profile_expression_context is not None:
+        # Context facts negotiate an independent answer-expression gate, never a
+        # profile selection or a change to legacy humor/commentary permissions.
+        context = body.profile_expression_context
+        result.profile_expression_allowed = (
+            body.surface in SURFACE_BINDINGS
+            and body.surface != "unknown"
+            and context.visibility == "private"
+            and context.constraint == "normal"
+            and result.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
+            and result.tension_level == "low"
+            and result.privacy_sensitivity_hint == "normal"
+            and result.confidence >= 0.60
+            and not result.action_allowed
+            and not result.requires_confirmation
+        )
     normalized_text = _normalize_text(_latest_user_text(body))
 
     if body.runtime_turn_id:
@@ -681,6 +698,8 @@ def evaluate_interaction_governance(
             "requires_confirmation": result.requires_confirmation,
             "reason_summary": result.reason_summary,
             "history_followup_policy": result.history_followup_policy.model_dump(),
+            **({"profile_expression_allowed": result.profile_expression_allowed}
+               if result.profile_expression_allowed is not None else {}),
         },
     )
 
