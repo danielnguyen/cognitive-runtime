@@ -2977,7 +2977,18 @@ class HistoryFollowupPolicyResult(BaseModel):
     reason_codes: list[HistoryFollowupReasonCode] = Field(min_length=1, max_length=4)
 
 
-class InteractionGovernanceResult(BaseModel):
+class _ProfileExpressionResult(BaseModel):
+    profile_expression_allowed: bool | None = Field(default=None, strict=True)
+
+    @model_serializer(mode="wrap")
+    def omit_unrequested_profile_expression(self, handler):
+        serialized = handler(self)
+        if self.profile_expression_allowed is None:
+            serialized.pop("profile_expression_allowed", None)
+        return serialized
+
+
+class InteractionGovernanceResult(_ProfileExpressionResult):
     interaction_kind: InteractionGovernanceKind
     tension_level: InteractionGovernanceTension
     literal_command_confidence: float = Field(ge=0.0, le=1.0)
@@ -2992,14 +3003,6 @@ class InteractionGovernanceResult(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     reason_summary: list[BoundedLabel] = Field(default_factory=list, max_length=8)
     history_followup_policy: HistoryFollowupPolicyResult
-    profile_expression_allowed: bool | None = Field(default=None, strict=True)
-
-    @model_serializer(mode="wrap")
-    def omit_unrequested_profile_expression(self, handler):
-        serialized = handler(self)
-        if self.profile_expression_allowed is None:
-            serialized.pop("profile_expression_allowed", None)
-        return serialized
 
 
 class InteractionGovernanceEvaluateResponse(BaseModel):
@@ -3291,6 +3294,10 @@ class SituatedPresenceSurfaceContext(BaseModel):
     visibility: SituatedPresenceVisibility
     constraint: SituatedPresenceConstraint
 
+    @property
+    def private_and_unconstrained(self) -> bool:
+        return self.visibility == "private" and self.constraint == "normal"
+
 
 class SituatedPresenceInteractionGovernanceProjection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -3360,7 +3367,7 @@ class SituatedPresenceEvaluateRequest(BaseModel):
         return value
 
 
-class SituatedPresenceResult(BaseModel):
+class SituatedPresenceResult(_ProfileExpressionResult):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     commentary_allowed: bool = Field(strict=True)
@@ -3373,14 +3380,6 @@ class SituatedPresenceResult(BaseModel):
     action_implication_allowed: Literal[False] = False
     reason_summary: list[SituatedPresenceReason] = Field(min_length=1, max_length=8)
     policy_version: Literal["situated-presence.v1"] = "situated-presence.v1"
-    profile_expression_allowed: bool | None = Field(default=None, strict=True)
-
-    @model_serializer(mode="wrap")
-    def omit_unrequested_profile_expression(self, handler):
-        serialized = handler(self)
-        if self.profile_expression_allowed is None:
-            serialized.pop("profile_expression_allowed", None)
-        return serialized
 
     @field_validator("action_implication_allowed", mode="before")
     @classmethod

@@ -10,6 +10,8 @@ from models import (
     InteractionGovernanceEvaluateResponse,
     InteractionGovernanceKind,
     InteractionGovernanceResult,
+    SituatedPresenceInteractionGovernanceProjection,
+    SituatedPresenceSurfaceContext,
 )
 from services.companion_contracts import SURFACE_BINDINGS
 from services.runtime_state import (
@@ -623,6 +625,27 @@ def _classify(body: InteractionGovernanceEvaluateRequest) -> InteractionGovernan
     )
 
 
+MINIMUM_UPSTREAM_CONFIDENCE = 0.60
+
+
+def allows_profile_expression(
+    surface: str,
+    context: SituatedPresenceSurfaceContext,
+    governance: InteractionGovernanceResult | SituatedPresenceInteractionGovernanceProjection,
+) -> bool:
+    """Check both the original decision and the projection received by presence."""
+    return (
+        surface in SURFACE_BINDINGS and surface != "unknown"
+        and context.private_and_unconstrained
+        and governance.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
+        and governance.tension_level == "low"
+        and governance.privacy_sensitivity_hint == "normal"
+        and governance.confidence >= MINIMUM_UPSTREAM_CONFIDENCE
+        and not governance.action_allowed
+        and not governance.requires_confirmation
+    )
+
+
 @sqlite_timing_request("POST /v1/runtime/interaction-governance/evaluate")
 def evaluate_interaction_governance(
     body: InteractionGovernanceEvaluateRequest,
@@ -651,20 +674,8 @@ def evaluate_interaction_governance(
 
     result = _classify(body)
     if body.profile_expression_context is not None:
-        # Context facts negotiate an independent answer-expression gate, never a
-        # profile selection or a change to legacy humor/commentary permissions.
-        context = body.profile_expression_context
-        result.profile_expression_allowed = (
-            body.surface in SURFACE_BINDINGS
-            and body.surface != "unknown"
-            and context.visibility == "private"
-            and context.constraint == "normal"
-            and result.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
-            and result.tension_level == "low"
-            and result.privacy_sensitivity_hint == "normal"
-            and result.confidence >= 0.60
-            and not result.action_allowed
-            and not result.requires_confirmation
+        result.profile_expression_allowed = allows_profile_expression(
+            body.surface, body.profile_expression_context, result
         )
     normalized_text = _normalize_text(_latest_user_text(body))
 
@@ -689,17 +700,11 @@ def evaluate_interaction_governance(
         event_type="interaction_governance_evaluated",
         event_payload_json={
             "request_id": body.request_id,
-            "interaction_kind": result.interaction_kind,
-            "response_posture": result.response_posture,
-            "commentary_allowed": result.commentary_allowed,
-            "humor_allowed": result.humor_allowed,
-            "action_allowed": result.action_allowed,
-            "clarifying_question_allowed": result.clarifying_question_allowed,
-            "requires_confirmation": result.requires_confirmation,
-            "reason_summary": result.reason_summary,
-            "history_followup_policy": result.history_followup_policy.model_dump(),
-            **({"profile_expression_allowed": result.profile_expression_allowed}
-               if result.profile_expression_allowed is not None else {}),
+            **result.model_dump(include={
+                "interaction_kind", "response_posture", "commentary_allowed", "humor_allowed",
+                "action_allowed", "clarifying_question_allowed", "requires_confirmation",
+                "reason_summary", "history_followup_policy", "profile_expression_allowed",
+            }),
         },
     )
 

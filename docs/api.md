@@ -211,69 +211,28 @@ clarification inputs can only preserve or tighten the envelope. The endpoint
 cannot authorize or imply an action and does not replace confirmation.
 Insufficient upstream confidence returns a silent-or-minimal envelope.
 
-### Optional profile expression in a requested answer
-
-The existing `humor_allowed` and `commentary_allowed` gates retain their meaning.
-A separate negotiated `profile_expression_allowed` boolean permits optional wit,
-comic emphasis or a pointed analogy **within the requested answer**, conditional
-on an explicit saved profile preference. It neither requires humour nor permits
-extra commentary, initiative, personal framing from memory, tools or actions.
-Interaction kind, confidence, intent, privacy and confirmation stay unchanged.
-
-To request this decision, the trusted orchestrator adds
-`profile_expression_context: {"visibility": "private", "constraint": "normal"}`
-to its existing interaction-governance call. These are the same strict bounded
-context facts used by situated presence, not a profile, prompt, style override or
-client permission. Missing/null context omits the response field entirely.
-Malformed context is rejected. Registered surfaces in a normal, private,
-low-tension question, brainstorm or playful interaction can qualify. Unknown
-surfaces, ambiguous/operational/high-impact interactions, insufficient confidence,
-privacy restrictions and confirmation requirements cannot qualify.
-
-When situated presence is active, pass the returned boolean unchanged in its
-`interaction_governance` projection. Only this negotiated projection adds the
-boolean to the presence result. It can preserve or suppress upstream permission;
-it cannot turn `false` into `true`. Unknown/shared/public/constrained context,
-insufficient confidence, silence, brevity, clarification and restrictive restraint
-policies suppress it. `answer_normally` and `suppress_proactive_output` can retain
-expression in a requested answer. Unrequested personal framing and proactive
-follow-ups remain suppressed independently, including when expression is allowed.
-The existing bounded event includes the extra boolean only when negotiated.
-
-CO must request the decision before BMS resolution, using its existing normalized
-surface/privacy facts. Its current `resolve_privacy_surface` already maps an
-ordinary `voice` request without `surface_context` to `voice_private`; project
-those established facts to private/normal, preserving explicit unknown facts and
-attention constraints. Do not infer private context from an unrecognized surface.
-No BMS lookup, processing reorder or additional policy round trip is needed.
-
-The separate CO implementation must validate the new field and turn binding,
-forward it through the strict presence client/projection, and use the presence
-result when active. A failed active evaluation or missing/malformed decision
-suppresses the new path. After resolving BMS, only an explicit saved
-`response_style.playfulness_budget` of `low` or `medium` may use it. An absent
-setting retains legacy behaviour despite the resolved `low` default; explicit
-`none` suppresses expression. Request style overrides cannot opt a profile in.
-CO must adjust the spoken-style overwrite, style clamp, governance and presence
-prompt guidance, and matching output enforcement together so they distinguish
-answer expression from optional commentary. Retain privacy, attention, response
-review, confirmation and persistence enforcement. This CR change alone changes
-no generated wording or delivery and does not establish voice quality.
-
-Old CO with new CR omits the negotiation and receives the exact existing response
-shape, including strict `situated-presence.v1` results. Updated CO with old CR
-receives no governance extension and must keep legacy behaviour; sending a new
-projection to an old strict presence endpoint is rejected and must use the
-existing conservative fallback. Updated consumers must never treat an absent,
-null, malformed or failed decision as permission, or reinterpret a protected
-`false` as a profile override. Schema/policy versions and existing gates are
-unchanged; rollback requires no stored-profile or runtime-state migration.
-
 Successful evaluation records one `situated_presence_evaluated` event associated
 with the existing session and turn. Its payload contains the final gates,
 posture, policy version, and reason codes only. Evaluation does not create a
 session or turn or change thread, session, turn, revision, activity, intent,
 restraint, or status state. Missing or mismatched scope records no event.
+
+### Optional wit within an answer
+
+CO may send `profile_expression_context` (the same visibility and constraint
+facts as situated presence) during governance, before profile resolution.
+Omitting it preserves the legacy response. Only a registered, private,
+unconstrained surface and a low-risk question, brainstorm or playful exchange
+can receive `profile_expression_allowed: true`.
+
+When presence is enabled, forward that boolean unchanged in `interaction_governance`.
+Presence may only narrow it. Use the final decision for the same turn.
+Missing, invalid or failed decisions never grant permission, including with older CR.
+The bounded events include the field only when requested.
+
+Only an explicit saved `playfulness_budget` of `low` or `medium` may use this
+permission. It allows optional expression within an answer without changing
+`humor_allowed`, commentary, proactive output, memory use or action authority.
 
 The evaluator is deterministic and calls no provider, model, semantic retrieval
 system, adapter, or external service. Persistent presence and idle transitions,

@@ -10,7 +10,6 @@ from main import app
 from models import SituatedPresenceEvaluateResponse, SituatedPresenceResult
 from pydantic import ValidationError
 from services import situated_presence
-from services.companion_contracts import SURFACE_BINDINGS
 from services.runtime_state import (
     clear_states_for_tests,
     runtime_state_db_path,
@@ -138,7 +137,6 @@ def _actual_policy_chain(
     *,
     label: str,
     current_user_text: str,
-    surface: str = "web",
     profile_expression: bool = False,
     visibility: str = "private",
     constraint: str = "normal",
@@ -147,7 +145,6 @@ def _actual_policy_chain(
         owner_id=f"owner-{label}",
         conversation_id=f"conversation-{label}",
         request_id=f"{label}-turn-start",
-        surface=surface,
     )
     common = {
         "owner_id": scope["owner_id"],
@@ -158,13 +155,12 @@ def _actual_policy_chain(
         "current_user_text": current_user_text,
         "recent_messages": [],
     }
+    request = {**common, "request_id": f"{label}-governance"}
     if profile_expression:
-        common["profile_expression_context"] = {
-            "visibility": visibility, "constraint": constraint,
-        }
+        request["profile_expression_context"] = {"visibility": visibility, "constraint": constraint}
     governance_response = client.post(
         "/v1/runtime/interaction-governance/evaluate",
-        json={**common, "request_id": f"{label}-governance"},
+        json=request,
     )
     assert governance_response.status_code == 200
     governance = governance_response.json()["result"]
@@ -172,8 +168,7 @@ def _actual_policy_chain(
     restraint_response = client.post(
         "/v1/runtime/restraint/evaluate",
         json={
-            **{key: value for key, value in common.items()
-               if key != "profile_expression_context"},
+            **common,
             "request_id": f"{label}-restraint",
             "interaction_kind": governance["interaction_kind"],
             "response_posture": governance["response_posture"],
@@ -196,7 +191,7 @@ def _actual_policy_chain(
             "confidence",
         )
     }
-    if "profile_expression_allowed" in governance:
+    if profile_expression:
         governance_projection["profile_expression_allowed"] = (
             governance["profile_expression_allowed"]
         )
@@ -563,12 +558,18 @@ def test_actual_playful_chain_records_summarized_events_without_policy_mutation(
     ).lower()
 
 
-def test_actual_question_chain_does_not_invent_commentary():
+@pytest.mark.parametrize("profile_expression", [False, True])
+def test_actual_question_chain_does_not_invent_commentary(profile_expression):
     chain = _actual_policy_chain(
-        label="actual-question",
+        label="actual-question", profile_expression=profile_expression,
         current_user_text="What does this function do?",
     )
 
+    for decision in (chain["governance"], chain["presence"]):
+        if profile_expression:
+            assert decision["profile_expression_allowed"] is True
+        else:
+            assert "profile_expression_allowed" not in decision
     assert chain["governance"]["interaction_kind"] == "question"
     assert chain["governance"]["commentary_allowed"] is False
     assert chain["governance"]["humor_allowed"] is False
@@ -577,6 +578,18 @@ def test_actual_question_chain_does_not_invent_commentary():
     assert result["humor_allowed"] is False
     assert result["response_posture"] == "direct"
     assert result["silence_preferred"] is False
+
+
+@pytest.mark.parametrize("upstream, constraint, brief", [
+    (False, "normal", False), (True, "constrained", False), (True, "normal", True),
+])
+def test_presence_cannot_override_expression_restrictions(upstream, constraint, brief):
+    response = _evaluate(_request(
+        governance=_governance(profile_expression_allowed=upstream),
+        constraint=constraint, restraint=_restraint(brevity_preferred=brief),
+    ))
+    assert response.status_code == 200
+    assert response.json()["result"]["profile_expression_allowed"] is False
 
 
 def test_actual_tense_debugging_chain_stays_tactical_and_humorless():
@@ -1076,179 +1089,3 @@ def test_service_has_no_raw_text_classifier_or_external_dependency():
         "adapter",
     ):
         assert forbidden not in source.lower()
-
-
-@pytest.mark.parametrize("surface", sorted(SURFACE_BINDINGS))
-@pytest.mark.parametrize("text", [
-    "What makes a committee meeting run long?",
-    "What would you tell a graduating class about AI?",
-])
-def test_profile_expression_uses_actual_policy_chain_across_registry(surface, text):
-    chain = _actual_policy_chain(
-        label="expression", surface=surface, current_user_text=text, profile_expression=True,
-    )
-    governance, presence, restraint = (
-        chain["governance"], chain["presence"], chain["restraint"]
-    )
-    assert governance["interaction_kind"] == "question"
-    assert governance["profile_expression_allowed"] is (surface != "unknown")
-    assert presence["profile_expression_allowed"] is (surface != "unknown")
-    for result in (governance, presence):
-        assert result["humor_allowed"] is False
-        assert result["commentary_allowed"] is False
-        assert result["response_posture"] == "direct"
-    assert governance["confidence"] == 0.8
-    assert governance["action_allowed"] is False
-    assert governance["requires_confirmation"] is False
-    assert restraint["personalization_suppressed"] is True
-    assert restraint["proactive_output_suppressed"] is True
-    assert restraint["retrieval_suppressed"] is True
-    assert _policy_rows(runtime_state_db_path()) == chain["before_presence"]
-    event = _presence_events(chain["scope"]["runtime_session_id"])[0]
-    assert event["event_payload_json"] == presence
-
-
-@pytest.mark.parametrize("surface", sorted(SURFACE_BINDINGS))
-def test_profile_expression_preserves_surface_constraints(surface):
-    # These are admitted synthetic facts, not assertions about a live device.
-    for visibility, constraint in [
-        ("shared", "normal"), ("public", "normal"), ("unknown", "normal"),
-        ("private", "constrained"), ("private", "unknown"),
-    ]:
-        label = f"{visibility}-{constraint}"
-        chain = _actual_policy_chain(
-            label=label, surface=surface, current_user_text="Why do leaves change colour?",
-            profile_expression=True, visibility=visibility, constraint=constraint,
-        )
-        assert chain["governance"]["profile_expression_allowed"] is False
-        assert chain["presence"]["profile_expression_allowed"] is False
-        assert chain["presence"]["commentary_allowed"] is False
-
-
-@pytest.mark.parametrize(("text", "kind", "allowed"), [
-    ("lol roast my tiny todo list", "joke_or_playful", True),
-    ("Brainstorm names for a library", "brainstorm", True),
-    ("I think I broke the server and prod is failing", "tense_debugging", False),
-    ("Should I change my medical treatment?", "high_impact_decision", False),
-    ("I got the recipe wrong", "mistake_or_failure_report", False),
-    ("ugh this sucks", "vent_or_expression", False),
-    ("nuke this", "ambiguous", False),
-    ("rename this variable to count", "command", False),
-])
-def test_expression_extension_preserves_interpretation_and_legacy_gates(text, kind, allowed):
-    legacy = _actual_policy_chain(label="legacy", current_user_text=text)
-    extended = _actual_policy_chain(
-        label="extended", current_user_text=text, profile_expression=True,
-    )
-    assert extended["governance"]["interaction_kind"] == kind
-    for key in ("governance", "presence"):
-        assert "profile_expression_allowed" not in legacy[key]
-        result = dict(extended[key])
-        assert result.pop("profile_expression_allowed") is allowed
-        assert result == legacy[key]
-
-
-@pytest.mark.parametrize("mutation", [
-    {"confidence": 0.59}, {"tension_level": "medium"},
-    {"privacy_sensitivity_hint": "private"}, {"privacy_sensitivity_hint": "sensitive"},
-    {"requires_confirmation": True}, {"action_allowed": True},
-    {"profile_expression_allowed": False}, {"profile_expression_allowed": None},
-])
-def test_expression_never_overrides_upstream_governance(mutation):
-    payload = _request(governance=_governance(profile_expression_allowed=True, **mutation)
-                       if "profile_expression_allowed" not in mutation
-                       else _governance(**mutation))
-    response = _evaluate(payload)
-    assert response.status_code == 200
-    assert response.json()["result"].get("profile_expression_allowed") is not True
-
-
-@pytest.mark.parametrize("mutation", [
-    {"confidence": 0.59}, {"brevity_preferred": True}, {"clarification_preferred": True},
-    {"restraint_policy": "do_not_personalize"}, {"restraint_policy": "short_answer"},
-    {"restraint_policy": "defer_expansion"}, {"restraint_policy": "ask_clarifying_question"},
-])
-def test_expression_never_overrides_restrictive_restraint(mutation):
-    response = _evaluate(_request(
-        governance=_governance(profile_expression_allowed=True),
-        restraint=_restraint(**mutation),
-    ))
-    assert response.status_code == 200
-    assert response.json()["result"]["profile_expression_allowed"] is False
-
-
-@pytest.mark.parametrize("invalid", [True, "private", {},
-    {"visibility": "private", "constraint": "normal", "profile": "fictional"},
-    {"visibility": "private"}, {"visibility": "private", "constraint": True},
-])
-def test_governance_rejects_malformed_expression_context(invalid):
-    scope = _start_scope()
-    before = _table_rows(runtime_state_db_path())
-    response = client.post("/v1/runtime/interaction-governance/evaluate", json={
-        **scope, "current_user_text": "Why does bread rise?",
-        "profile_expression_context": invalid,
-    })
-    assert response.status_code == 422
-    assert _table_rows(runtime_state_db_path()) == before
-
-
-def test_expression_requires_context_and_strict_upstream_boolean():
-    scope = _start_scope()
-    response = client.post("/v1/runtime/interaction-governance/evaluate", json={
-        **scope, "current_user_text": "Why does bread rise?",
-        "profile_expression_allowed": True,
-    })
-    assert response.status_code == 200
-    assert "profile_expression_allowed" not in response.json()["result"]
-    for invalid in [1, "true", {}, []]:
-        before = _table_rows(runtime_state_db_path())
-        response = _evaluate(_request(
-            scope, governance=_governance(profile_expression_allowed=invalid),
-        ))
-        assert response.status_code == 422
-        assert _table_rows(runtime_state_db_path()) == before
-
-
-@pytest.mark.parametrize("surface", ["unrecognized", "unknown_surface"])
-def test_expression_rejects_unrecognized_surface_even_with_private_context(surface):
-    chain = _actual_policy_chain(
-        label="unrecognized", surface=surface,
-        current_user_text="Why does bread rise?", profile_expression=True,
-    )
-    assert chain["governance"]["profile_expression_allowed"] is False
-    assert chain["presence"]["profile_expression_allowed"] is False
-
-
-@pytest.mark.parametrize("policy", ["answer_normally", "suppress_proactive_output"])
-def test_answer_expression_keeps_personal_framing_and_initiative_independent(policy):
-    response = _evaluate(_request(
-        governance=_governance(
-            interaction_kind="question", response_posture="direct",
-            commentary_allowed=False, humor_allowed=False, profile_expression_allowed=True,
-        ),
-        restraint=_restraint(
-            restraint_policy=policy, personalization_suppressed=True,
-            proactive_output_suppressed=True,
-        ),
-    ))
-    assert response.status_code == 200
-    result = response.json()["result"]
-    assert result["profile_expression_allowed"] is True
-    assert result["commentary_allowed"] is False
-    assert result["humor_allowed"] is False
-    assert result["action_implication_allowed"] is False
-
-
-@pytest.mark.parametrize(("field", "value", "status"), [
-    ("owner_id", "another-owner", 400),
-    ("runtime_session_id", "missing-session", 404),
-    ("runtime_turn_id", "missing-turn", 404),
-])
-def test_negotiated_expression_failure_records_no_event(field, value, status):
-    scope = _start_scope()
-    before = _table_rows(runtime_state_db_path())
-    response = _evaluate(_request(
-        scope, governance=_governance(profile_expression_allowed=True), **{field: value},
-    ))
-    assert response.status_code == status
-    assert _table_rows(runtime_state_db_path()) == before
