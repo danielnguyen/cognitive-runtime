@@ -2944,6 +2944,7 @@ class InteractionGovernanceEvaluateRequest(BaseModel):
     recent_messages: list["InterruptMessage"] = Field(default_factory=list, max_length=12)
     surface_metadata_json: dict[str, Any] = Field(default_factory=dict)
     history_followup_candidate: HistoryFollowupCandidate | None = None
+    profile_expression_context: SituatedPresenceSurfaceContext | None = None
 
     @model_validator(mode="after")
     def validate_history_candidate_has_current_user_turn(self):
@@ -2976,7 +2977,18 @@ class HistoryFollowupPolicyResult(BaseModel):
     reason_codes: list[HistoryFollowupReasonCode] = Field(min_length=1, max_length=4)
 
 
-class InteractionGovernanceResult(BaseModel):
+class _ProfileExpressionResult(BaseModel):
+    profile_expression_allowed: bool | None = Field(default=None, strict=True)
+
+    @model_serializer(mode="wrap")
+    def omit_unrequested_profile_expression(self, handler):
+        serialized = handler(self)
+        if self.profile_expression_allowed is None:
+            serialized.pop("profile_expression_allowed", None)
+        return serialized
+
+
+class InteractionGovernanceResult(_ProfileExpressionResult):
     interaction_kind: InteractionGovernanceKind
     tension_level: InteractionGovernanceTension
     literal_command_confidence: float = Field(ge=0.0, le=1.0)
@@ -3282,6 +3294,10 @@ class SituatedPresenceSurfaceContext(BaseModel):
     visibility: SituatedPresenceVisibility
     constraint: SituatedPresenceConstraint
 
+    @property
+    def private_and_unconstrained(self) -> bool:
+        return self.visibility == "private" and self.constraint == "normal"
+
 
 class SituatedPresenceInteractionGovernanceProjection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -3295,6 +3311,7 @@ class SituatedPresenceInteractionGovernanceProjection(BaseModel):
     privacy_sensitivity_hint: InteractionGovernancePrivacySensitivity
     response_posture: InteractionGovernanceResponsePosture
     confidence: float = Field(ge=0.0, le=1.0, strict=True)
+    profile_expression_allowed: bool | None = Field(default=None, strict=True)
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -3350,7 +3367,7 @@ class SituatedPresenceEvaluateRequest(BaseModel):
         return value
 
 
-class SituatedPresenceResult(BaseModel):
+class SituatedPresenceResult(_ProfileExpressionResult):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     commentary_allowed: bool = Field(strict=True)
@@ -3373,6 +3390,12 @@ class SituatedPresenceResult(BaseModel):
 
     @model_validator(mode="after")
     def validate_coherence(self) -> "SituatedPresenceResult":
+        if self.profile_expression_allowed and (
+            self.silence_preferred
+            or not self.surface_allows_commentary
+            or self.response_posture not in {"direct", "reflective", "playful"}
+        ):
+            raise ValueError("situated_presence_profile_expression_inconsistent")
         if self.commentary_allowed and not self.surface_allows_commentary:
             raise ValueError("situated_presence_commentary_surface_inconsistent")
         if self.humor_allowed and (
