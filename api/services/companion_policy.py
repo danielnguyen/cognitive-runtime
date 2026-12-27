@@ -152,8 +152,7 @@ def _contract_overlay_content(contract: InteractionContract) -> str:
         f"Boundaries: {contract.interaction_boundaries[0]} "
         f"Memory: {contract.memory_or_recall_boundaries[0]} "
         f"Autonomy: {contract.autonomy_rules[0]} "
-        f"Repair: {contract.repair_rules[0]} {contract.repair_rules[1]} "
-        f"Tone: {contract.tone_constraints[0]}"
+        f"Repair: {contract.repair_rules[0]} {contract.repair_rules[1]}"
     )
 
 

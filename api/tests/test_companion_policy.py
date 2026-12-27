@@ -120,6 +120,8 @@ def test_interaction_contract_overlay_is_concise_and_not_interrupt_execution():
     assert "Interaction contract:" in content
     assert "Memory:" in content
     assert "Repair:" in content
+    assert "Tone:" not in content
+    assert content == content.rstrip()
     blocked_phrases = (
         "detect loops",
         "interrupt when",
