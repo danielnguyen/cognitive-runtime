@@ -217,6 +217,23 @@ posture, policy version, and reason codes only. Evaluation does not create a
 session or turn or change thread, session, turn, revision, activity, intent,
 restraint, or status state. Missing or mismatched scope records no event.
 
+### Optional wit within an answer
+
+CO may send `profile_expression_context` (the same visibility and constraint
+facts as situated presence) during governance, before profile resolution.
+Omitting it preserves the legacy response. Only a registered, private,
+unconstrained surface and a low-risk question, brainstorm or playful exchange
+can receive `profile_expression_allowed: true`.
+
+When presence is enabled, forward that boolean unchanged in `interaction_governance`.
+Presence may only narrow it. Use the final decision for the same turn.
+Missing, invalid or failed decisions never grant permission, including with older CR.
+The bounded events include the field only when requested.
+
+Only an explicit saved `playfulness_budget` of `low` or `medium` may use this
+permission. It allows optional expression within an answer without changing
+`humor_allowed`, commentary, proactive output, memory use or action authority.
+
 The evaluator is deterministic and calls no provider, model, semantic retrieval
 system, adapter, or external service. Persistent presence and idle transitions,
 a complete timing decision, behavior tuning, watch delivery, and proactive

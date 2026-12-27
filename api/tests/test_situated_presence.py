@@ -137,6 +137,7 @@ def _actual_policy_chain(
     *,
     label: str,
     current_user_text: str,
+    profile_expression: bool = False,
     visibility: str = "private",
     constraint: str = "normal",
 ) -> dict[str, object]:
@@ -154,9 +155,12 @@ def _actual_policy_chain(
         "current_user_text": current_user_text,
         "recent_messages": [],
     }
+    request = {**common, "request_id": f"{label}-governance"}
+    if profile_expression:
+        request["profile_expression_context"] = {"visibility": visibility, "constraint": constraint}
     governance_response = client.post(
         "/v1/runtime/interaction-governance/evaluate",
-        json={**common, "request_id": f"{label}-governance"},
+        json=request,
     )
     assert governance_response.status_code == 200
     governance = governance_response.json()["result"]
@@ -187,6 +191,10 @@ def _actual_policy_chain(
             "confidence",
         )
     }
+    if profile_expression:
+        governance_projection["profile_expression_allowed"] = (
+            governance["profile_expression_allowed"]
+        )
     restraint_projection = {
         key: restraint[key]
         for key in (
@@ -550,12 +558,18 @@ def test_actual_playful_chain_records_summarized_events_without_policy_mutation(
     ).lower()
 
 
-def test_actual_question_chain_does_not_invent_commentary():
+@pytest.mark.parametrize("profile_expression", [False, True])
+def test_actual_question_chain_does_not_invent_commentary(profile_expression):
     chain = _actual_policy_chain(
-        label="actual-question",
+        label="actual-question", profile_expression=profile_expression,
         current_user_text="What does this function do?",
     )
 
+    for decision in (chain["governance"], chain["presence"]):
+        if profile_expression:
+            assert decision["profile_expression_allowed"] is True
+        else:
+            assert "profile_expression_allowed" not in decision
     assert chain["governance"]["interaction_kind"] == "question"
     assert chain["governance"]["commentary_allowed"] is False
     assert chain["governance"]["humor_allowed"] is False
@@ -564,6 +578,18 @@ def test_actual_question_chain_does_not_invent_commentary():
     assert result["humor_allowed"] is False
     assert result["response_posture"] == "direct"
     assert result["silence_preferred"] is False
+
+
+@pytest.mark.parametrize("upstream, constraint, brief", [
+    (False, "normal", False), (True, "constrained", False), (True, "normal", True),
+])
+def test_presence_cannot_override_expression_restrictions(upstream, constraint, brief):
+    response = _evaluate(_request(
+        governance=_governance(profile_expression_allowed=upstream),
+        constraint=constraint, restraint=_restraint(brevity_preferred=brief),
+    ))
+    assert response.status_code == 200
+    assert response.json()["result"]["profile_expression_allowed"] is False
 
 
 def test_actual_tense_debugging_chain_stays_tactical_and_humorless():

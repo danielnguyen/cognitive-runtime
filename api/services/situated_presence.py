@@ -8,20 +8,12 @@ from models import (
     SituatedPresenceReason,
     SituatedPresenceResult,
 )
+from services.interaction_governance import MINIMUM_UPSTREAM_CONFIDENCE, allows_profile_expression
 from services.runtime_state import (
     record_runtime_event,
     runtime_session_by_id,
     validate_runtime_turn_session,
 )
-
-_MINIMUM_UPSTREAM_CONFIDENCE = 0.60
-
-
-def _surface_allows_commentary(body: SituatedPresenceEvaluateRequest) -> bool:
-    return (
-        body.surface_context.visibility == "private"
-        and body.surface_context.constraint == "normal"
-    )
 
 
 def _ordered_reasons(
@@ -85,11 +77,11 @@ def _brief_or_upstream_posture(
 def _evaluate_policy(body: SituatedPresenceEvaluateRequest) -> SituatedPresenceResult:
     governance = body.interaction_governance
     restraint = body.restraint
-    surface_allows = _surface_allows_commentary(body)
+    surface_allows = body.surface_context.private_and_unconstrained
 
     if (
-        governance.confidence < _MINIMUM_UPSTREAM_CONFIDENCE
-        or restraint.confidence < _MINIMUM_UPSTREAM_CONFIDENCE
+        governance.confidence < MINIMUM_UPSTREAM_CONFIDENCE
+        or restraint.confidence < MINIMUM_UPSTREAM_CONFIDENCE
     ):
         return SituatedPresenceResult(
             commentary_allowed=False,
@@ -297,6 +289,18 @@ def evaluate_situated_presence(
         raise RuntimeError("runtime_turn_not_current")
 
     result = _evaluate_policy(body)
+    governance = body.interaction_governance
+    restraint = body.restraint
+    if governance.profile_expression_allowed is not None:
+        result.profile_expression_allowed = (
+            governance.profile_expression_allowed
+            and allows_profile_expression(body.surface, body.surface_context, governance)
+            and restraint.restraint_policy in {"answer_normally", "suppress_proactive_output"}
+            and not restraint.brevity_preferred
+            and not restraint.clarification_preferred
+            and not result.silence_preferred
+            and result.response_posture in {"direct", "reflective", "playful"}
+        )
     record_runtime_event(
         runtime_session_id=body.runtime_session_id,
         runtime_turn_id=body.runtime_turn_id,
