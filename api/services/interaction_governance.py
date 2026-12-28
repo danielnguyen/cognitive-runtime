@@ -14,6 +14,7 @@ from models import (
     SituatedPresenceSurfaceContext,
 )
 from services.companion_contracts import SURFACE_BINDINGS
+from services.restraint import _is_ambiguous, _is_direct_request
 from services.runtime_state import (
     record_runtime_event,
     resolve_runtime_session,
@@ -284,7 +285,7 @@ def _is_command(text: str, raw_text: str) -> bool:
 
 
 def _is_vent(text: str) -> bool:
-    return _contains_any(text, _VENT_MARKERS)
+    return any(re.search(r"\b" + re.escape(marker) + r"\b", text) for marker in _VENT_MARKERS)
 
 
 def _reason_summary(kind: InteractionGovernanceKind, text: str, raw_text: str) -> list[str]:
@@ -632,15 +633,20 @@ def allows_profile_expression(
     surface: str,
     context: SituatedPresenceSurfaceContext,
     governance: InteractionGovernanceResult | SituatedPresenceInteractionGovernanceProjection,
+    *,
+    ordinary_statement: bool = False,
 ) -> bool:
     """Check both the original decision and the projection received by presence."""
     return (
         surface in SURFACE_BINDINGS and surface != "unknown"
         and context.private_and_unconstrained
-        and governance.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
+        and (
+            ordinary_statement
+            or (governance.interaction_kind in {"question", "brainstorm", "joke_or_playful"}
+                and governance.confidence >= MINIMUM_UPSTREAM_CONFIDENCE)
+        )
         and governance.tension_level == "low"
         and governance.privacy_sensitivity_hint == "normal"
-        and governance.confidence >= MINIMUM_UPSTREAM_CONFIDENCE
         and not governance.action_allowed
         and not governance.requires_confirmation
     )
@@ -673,17 +679,27 @@ def evaluate_interaction_governance(
         runtime_session_id = session.runtime_session_id
 
     result = _classify(body)
+    normalized_text = _normalize_text(_latest_user_text(body))
+    intent_class = _map_intent_class(result.interaction_kind, normalized_text, body)
     if body.profile_expression_context is not None:
         result.profile_expression_allowed = allows_profile_expression(
-            body.surface, body.profile_expression_context, result
+            body.surface, body.profile_expression_context, result,
+            # Intent uncertainty alone need not suppress character inside a reply.
+            ordinary_statement=(
+                result.interaction_kind == "ambiguous"
+                and result.reason_summary == ["insufficient_signal"]
+                and intent_class == "low_confidence_unclear"
+                and not result.history_followup_policy.clarification_required
+                and not _is_ambiguous(normalized_text)
+                and not _is_direct_request(normalized_text)
+                and _canonical_turn_text(normalized_text) not in (
+                    *_CONFIRMATION_RESPONSE_MARKERS, *_CONTINUATION_MARKERS, *_INTERRUPTION_MARKERS,
+                )
+            ),
         )
-    normalized_text = _normalize_text(_latest_user_text(body))
 
     if body.runtime_turn_id:
         history_policy = result.history_followup_policy
-        intent_class = _map_intent_class(
-            result.interaction_kind, normalized_text, body
-        )
         if history_policy.status == "accepted" and history_policy.intent is not None:
             intent_class = history_policy.intent
         elif history_policy.status == "clarification_required":
