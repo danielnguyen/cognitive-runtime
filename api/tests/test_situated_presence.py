@@ -559,25 +559,31 @@ def test_actual_playful_chain_records_summarized_events_without_policy_mutation(
 
 
 @pytest.mark.parametrize("profile_expression", [False, True])
-def test_actual_question_chain_does_not_invent_commentary(profile_expression):
+@pytest.mark.parametrize("text, kind", [
+    ("What does this function do?", "question"),
+    ("I keep putting off my first piano lesson", "ambiguous"),
+])
+def test_actual_question_chain_does_not_invent_commentary(profile_expression, text, kind):
     chain = _actual_policy_chain(
         label="actual-question", profile_expression=profile_expression,
-        current_user_text="What does this function do?",
+        current_user_text=text,
     )
 
     for decision in (chain["governance"], chain["presence"]):
         if profile_expression:
-            assert decision["profile_expression_allowed"] is True
+            assert decision["profile_expression_allowed"] is (
+                decision is chain["governance"] or kind == "question"
+            )
         else:
             assert "profile_expression_allowed" not in decision
-    assert chain["governance"]["interaction_kind"] == "question"
+    assert chain["governance"]["interaction_kind"] == kind
     assert chain["governance"]["commentary_allowed"] is False
     assert chain["governance"]["humor_allowed"] is False
     result = chain["presence"]
     assert result["commentary_allowed"] is False
     assert result["humor_allowed"] is False
-    assert result["response_posture"] == "direct"
-    assert result["silence_preferred"] is False
+    assert result["response_posture"] == ("direct" if kind == "question" else "silent_or_minimal")
+    assert result["silence_preferred"] is (kind == "ambiguous")
 
 
 @pytest.mark.parametrize("upstream, constraint, brief", [
